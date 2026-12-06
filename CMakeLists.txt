@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(EpicFightCore LANGUAGES CXX)
 enable_testing()
-foreach(test IN ITEMS core integration)
+foreach(test IN ITEMS core integration collision)
   add_executable(${test}Tests tests/${test}.cpp)
   target_include_directories(${test}Tests PRIVATE src)
   target_compile_features(${test}Tests PRIVATE cxx_std_20)
