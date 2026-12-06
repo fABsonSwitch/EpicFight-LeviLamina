@@ -12,7 +12,8 @@ jobs:
       - run: cmake -S . -B build -A x64
       - run: cmake --build build --config Release
       - run: ctest --test-dir build -C Release --output-on-failure
-      - run: python tools/test_cache.py
+      - run: python tools/test_cache.py build/fixture.efac
+      - run: build/Release/cacheTests.exe build/fixture.efac
   native:
     needs: core
     runs-on: windows-latest

@@ -7,3 +7,8 @@ for broken in (b'bad',b[:-1],b+b'x'):
     try: convert.decode(broken)
     except (ValueError,convert.struct.error,UnicodeError):pass
     else:raise AssertionError('invalid cache accepted')
+
+# Cross-language regression: the Windows C++ importer reads actual Python encoder output.
+if __name__=='__main__':
+    import sys,pathlib
+    if len(sys.argv)==2:pathlib.Path(sys.argv[1]).write_bytes(b)

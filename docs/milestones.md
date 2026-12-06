@@ -9,3 +9,5 @@
 - Outstanding: release-exact attack phases, verified blade collider transforms, animation playback/rigs, host network transport, damage, input interception, HUD, ModMenuBE, settings, LIP playable packaging, skills, bosses and full parity.
 - Outstanding: inspect actual Smooth Moves and Actions & Stuff versions, TACZ/Cinematic Sleep/Day Counter integration, live single-player and swapped host P2P, OBS/shader benchmarks.
 - Do not ship observer as playable or claim compatibility merely because a policy test passes.
+
+- EFAC C++ source-cache importer: bounded file and record counts, exact matrix/TRS preservation and non-monotonic track flags. Original JAR inventory directly verified: 376 clips, 7,408 tracks, 35,181 keys (34,213 matrix, 968 TRS), seven out-of-order tracks. Python-to-C++ fixture test added. Source-space matrix-to-joint conversion and Bedrock renderer still pending. Local full-cache check: cacheTests <cache-file> original.
