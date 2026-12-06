@@ -90,9 +90,9 @@ public:
    try{
       if(!versionOK()){logger().warn("Unsupported runtime; no hooks installed");return true;}
       loadAssets();
-      if(PlayerTick::hook(true)!=0){logger().error("LocalPlayer tick hook unavailable");assets.reset();return true;}
+      if(PlayerTick::hook(true)!=0){logger().error("LocalPlayer tick hook unavailable");assets.reset();return false;}
       tickInstalled=true;
-      if(PlayerSwing::hook(true)!=0){logger().error("LocalPlayer swing hook unavailable; reverting observer");return disable();}
+      if(PlayerSwing::hook(true)!=0){logger().error("LocalPlayer swing hook unavailable; reverting observer");if(!disable())logger().error("Epic Fight: hook rollback incomplete");return false;}
       swingInstalled=true;acceptedSwings.store(0);generation.fetch_add(1);enabled=true;return true;
    }catch(...){disable();return false;}
  }
