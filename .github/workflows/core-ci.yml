@@ -64,7 +64,8 @@ jobs:
             $headers = Get-ChildItem $root -Recurse -File -Filter '*.h' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'levilamina' -and $patterns.ContainsKey($_.Name) }
             foreach ($header in $headers) {
               if ($header.Name -eq 'Player.h' -and $header.FullName -notmatch '[\\/]world[\\/]actor[\\/]player[\\/]') { continue }
-              $key = $header.FullName.Substring($header.FullName.IndexOf('include'))
+              if ($header.FullName -notmatch '[\\/]levilamina[\\/]26\.60\.13[\\/].*[\\/]include[\\/]mc[\\/]') { continue }
+              $key = $header.FullName.Substring($header.FullName.IndexOf('include', [StringComparison]::OrdinalIgnoreCase))
               if ($seen.ContainsKey($key)) { continue }
               $seen[$key] = $true
               Write-Host "SDK DECLARATIONS: $($header.Name) ($($header.FullName))"

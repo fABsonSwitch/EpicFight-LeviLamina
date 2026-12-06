@@ -5,6 +5,8 @@
 #include "mc/client/player/LocalPlayer.h"
 #include "mc/legacy/ActorRuntimeID.h"
 #include "cache.hpp"
+#include "mc/world/actor/ActorSwingSource.h"
+#include "mc/world/item/HandSlot.h"
 #include <Windows.h>
 #include <atomic>
 #include <cstddef>
@@ -50,11 +52,11 @@ LL_TYPE_INSTANCE_HOOK(PlayerTick,ll::memory::HookPriority::Normal,LocalPlayer,&L
 // Exact signature observed in pinned 26.60.13 SDK LocalPlayer.h (CI run 47678436512).
 LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&LocalPlayer::$swing,bool,::ActorSwingSource source,::HandSlot hand){
  auto result=origin(source,hand);
- if(!result||!enabled.load(std::memory_order_acquire))return result;
+ if(!result||!enabled.load(std::memory_order_acquire)||source!=::ActorSwingSource::Attack||hand!=::HandSlot::Mainhand)return result;
  try{
    if(!isAlive()||!hasRuntimeID()||isSleeping())return result;
    auto previous=acceptedSwings.fetch_add(1,std::memory_order_relaxed);
-   if(previous==0)logger().info("Epic Fight: native accepted swing observed (diagnostic; vanilla handling unchanged)");
+   if(previous==0)logger().info("Epic Fight: native accepted mainhand attack swing observed (diagnostic; vanilla handling unchanged)");
  }catch(...){}
  return result;
 }
