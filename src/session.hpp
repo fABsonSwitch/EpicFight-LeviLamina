@@ -20,7 +20,7 @@ public:
         if(tick_ && now<=*tick_) return;
         tick_=now;
         if(!valid(e)) invalidate();
-        else if(battle_) fighter_.advance(now);
+        if(e.alive && e.sameWorld) fighter_.advance(now);
     }
     bool accept(Input in, combat::Tick now, Eligibility e){
         if(in.protocol!=1 || !epoch_ || in.epoch!=epoch_ || !in.sequence || in.sequence<=last_ || !tick_ || now!=*tick_) return false;

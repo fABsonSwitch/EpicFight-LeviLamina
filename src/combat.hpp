@@ -9,8 +9,9 @@ struct Move { Tick contact; Tick recovery; Tick buffer; };
 inline constexpr std::array moves{Move{4,13,5},Move{5,15,5},Move{7,19,6}};
 class Fighter {
 public:
-    void enter() { *this = Fighter{}; active = true; }
-    void leave() { *this = Fighter{}; }
+    void enter() { active = true; }
+    void leave() { active = stance = queued = contacted = guard = dodgeActive = false; step = 0; }
+    // Resource and recovery clocks belong to the player, not the battle-mode toggle.
     void advance(Tick now) {
         if (stance && now >= started + moves[step].recovery) {
             bool chain = queued && step + 1 < moves.size();
@@ -18,7 +19,8 @@ public:
             stance = queued = false;
             if (chain) begin(now,next);
         }
-        if (active && !guard && !stance && now >= dodgeUntil && now >= lastSpend + 12 && stamina < 20) ++stamina;
+        if (now >= dodgeUntil) dodgeActive = false;
+        if (!guard && !stance && now >= dodgeUntil && now >= lastSpend + 12 && stamina < 20) ++stamina;
     }
     bool attack(Tick now) {
         if (!active || guard || now < dodgeUntil) return false;
@@ -33,7 +35,7 @@ public:
     }
     bool dodge(Tick now) {
         if (!active || guard || stance || now < dodgeUntil || stamina < 4) return false;
-        stamina -= 4; lastSpend = now; dodgeUntil = now + 5; return true;
+        stamina -= 4; lastSpend = now; dodgeUntil = now + 5; dodgeActive = true; return true;
     }
     bool setGuard(Tick now,bool held) {
         if (!held) { guard = false; return true; }
@@ -43,7 +45,7 @@ public:
     }
     Defense defend(Tick now,bool fromFront) {
         if (!active) return Defense::hit;
-        if (now < dodgeUntil) return Defense::dodged;
+        if (dodgeActive && now < dodgeUntil) return Defense::dodged;
         if (!guard || !fromFront || stamina == 0) return Defense::hit;
         lastSpend = now; --stamina;
         if (stamina == 0) guard = false;
@@ -55,6 +57,6 @@ private:
     Tick started{},dodgeUntil{},lastSpend{},guardStarted{};
     std::size_t step{};
     unsigned stamina{20};
-    bool active{},stance{},queued{},contacted{},guard{};
+    bool active{},stance{},queued{},contacted{},guard{},dodgeActive{};
 };
 }

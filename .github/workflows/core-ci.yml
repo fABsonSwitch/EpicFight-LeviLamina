@@ -28,6 +28,34 @@ jobs:
       - run: xmake repo -u
       - run: xmake f -a x64 -m release -p windows --target_type=client -y
       - run: xmake build -v -y EpicFightLeviLamina
+      - name: Inspect installed SDK declarations for native integration
+        shell: pwsh
+        run: |
+          # Inspect only relevant declarations; do not upload SDK header contents.
+          $roots = @("$env:USERPROFILE/.xmake/packages", "$env:LOCALAPPDATA/.xmake/packages", "$env:LOCALAPPDATA/.xmake/cache/packages")
+          $patterns = @{
+            'LocalPlayer.h' = 'normalTick|attack\(|swing\(|getCarriedItem|isSleeping'
+            'Player.h' = 'attack\(|swing\(|getCarriedItem|isLocalPlayer|isServerPlayer|isSleeping'
+            'Actor.h' = 'hurt\(|getAABB|getPosition|getRuntimeID|isAlive|getDimensionId'
+            'Level.h' = 'isClientSide|fetchEntity|getRuntimeActorList|getPlayer'
+            'ClientInstance.h' = 'getLocalPlayer|isWorldActive|isShowing|isPrimaryClient'
+            'ItemStackBase.h' = 'getItem\(|getTypeName|hasTag'
+            'ActorDamageSource.h' = 'ActorDamageSource\('
+            'ActorDamageByActorSource.h' = 'ActorDamageByActorSource\('
+            'Mob.h' = 'hurt\(|swing\(|normalTick'
+          }
+          $seen = @{}
+          foreach ($root in $roots) {
+            if (!(Test-Path $root)) { continue }
+            $headers = Get-ChildItem $root -Recurse -File -Filter '*.h' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'levilamina' -and $patterns.ContainsKey($_.Name) }
+            foreach ($header in $headers) {
+              if ($seen.ContainsKey($header.Name)) { continue }
+              $seen[$header.Name] = $true
+              Write-Host "SDK DECLARATIONS: $($header.Name) ($($header.FullName))"
+              Select-String -Path $header.FullName -Pattern $patterns[$header.Name] | Select-Object -First 25 | ForEach-Object { Write-Host $_.Line.Trim() }
+            }
+          }
+          if ($seen.Count -eq 0) { Write-Warning 'No installed SDK declarations found; native hook signatures remain unverified.' }
       - name: Inspect native SDK observer (not playable)
         shell: pwsh
         run: |

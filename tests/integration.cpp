@@ -27,4 +27,16 @@ int main(){
  e.sleeping=true;a.advance(7,e);assert(!a.battle());assert(!a.accept({1,11,5,Command::attack},7,e));
  HostSession reconnect(99);e.sleeping=false;reconnect.advance(8,e);
  assert(!reconnect.accept({1,11,6,Command::enter},8,e));assert(reconnect.accept({1,99,1,Command::enter},8,e));
+ // Battle mode and temporary weapon changes must not refill stamina.
+ HostSession resource(42);resource.advance(100,e);
+ assert(resource.accept({1,42,1,Command::enter},100,e));
+ assert(resource.accept({1,42,2,Command::dodge},100,e));assert(resource.stamina()==16);
+ assert(resource.accept({1,42,3,Command::leave},100,e));
+ assert(resource.accept({1,42,4,Command::enter},100,e));assert(resource.stamina()==16);
+ assert(!resource.accept({1,42,5,Command::dodge},100,e));
+ e.firearm=true;resource.advance(101,e);assert(!resource.battle());assert(resource.stamina()==16);
+ e.firearm=false;resource.advance(102,e);assert(resource.accept({1,42,6,Command::enter},102,e));
+ assert(resource.stamina()==16);assert(!resource.accept({1,42,7,Command::attack},102,e));
+ resource.advance(105,e);assert(resource.accept({1,42,8,Command::dodge},105,e));assert(resource.stamina()==12);
+ resource.advance(116,e);assert(resource.stamina()==12);resource.advance(117,e);assert(resource.stamina()==13);
 }
