@@ -16,6 +16,9 @@
 namespace epic_native {
 static std::atomic<bool> enabled{false};
 static std::atomic<unsigned> generation{0};
+// Diagnostic only: accepted swings are not synonymous with raw attack intent.
+// Keep no actor pointers across callbacks and do not send or suppress packets.
+static std::atomic<std::uint64_t> acceptedSwings{0};
 static auto& logger(){return ll::mod::NativeMod::current()->getLogger();}
 static bool versionOK(){
  auto v=ll::getLoaderVersion();
@@ -44,8 +47,19 @@ LL_TYPE_INSTANCE_HOOK(PlayerTick,ll::memory::HookPriority::Normal,LocalPlayer,&L
    }
  }catch(...){previous={};}
 }
+// Exact signature observed in pinned 26.60.13 SDK LocalPlayer.h (CI run 47678436512).
+LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&LocalPlayer::$swing,bool,::ActorSwingSource source,::HandSlot hand){
+ auto result=origin(source,hand);
+ if(!result||!enabled.load(std::memory_order_acquire))return result;
+ try{
+   if(!isAlive()||!hasRuntimeID()||isSleeping())return result;
+   auto previous=acceptedSwings.fetch_add(1,std::memory_order_relaxed);
+   if(previous==0)logger().info("Epic Fight: native accepted swing observed (diagnostic; vanilla handling unchanged)");
+ }catch(...){}
+ return result;
+}
 class Mod{
- bool installed=false;
+ bool tickInstalled=false,swingInstalled=false;
  std::unique_ptr<epic::cache::IndexedLibrary> assets;
  static inline int moduleAnchor=0;
  void loadAssets(){
@@ -69,15 +83,23 @@ public:
  static Mod& instance(){static Mod m;return m;}
  bool load(){logger().info("EpicFight native SDK observer 0.0.2; gameplay integration not enabled");return true;}
  bool enable(){
-   if(installed)return true;
+   if(tickInstalled&&swingInstalled)return true;
+   if(tickInstalled||swingInstalled){logger().warn("Epic Fight: partial hook state; disable before retrying");return false;}
    try{
       if(!versionOK()){logger().warn("Unsupported runtime; no hooks installed");return true;}
       loadAssets();
-      if(PlayerTick::hook(true)!=0){logger().error("LocalPlayer tick hook unavailable");return true;}
-      installed=true;generation.fetch_add(1);enabled=true;return true;
-   }catch(...){return false;}
+      if(PlayerTick::hook(true)!=0){logger().error("LocalPlayer tick hook unavailable");assets.reset();return true;}
+      tickInstalled=true;
+      if(PlayerSwing::hook(true)!=0){logger().error("LocalPlayer swing hook unavailable; reverting observer");return disable();}
+      swingInstalled=true;acceptedSwings.store(0);generation.fetch_add(1);enabled=true;return true;
+   }catch(...){disable();return false;}
  }
- bool disable(){enabled=false;generation.fetch_add(1);if(!installed){assets.reset();return true;}if(!PlayerTick::unhook(true))return false;installed=false;assets.reset();return true;}
+ bool disable(){
+   enabled=false;generation.fetch_add(1);bool ok=true;
+   if(swingInstalled){if(PlayerSwing::unhook(true))swingInstalled=false;else ok=false;}
+   if(tickInstalled){if(PlayerTick::unhook(true))tickInstalled=false;else ok=false;}
+   assets.reset();acceptedSwings.store(0);return ok;
+ }
 };
 }
 LL_REGISTER_MOD(epic_native::Mod,epic_native::Mod::instance());
