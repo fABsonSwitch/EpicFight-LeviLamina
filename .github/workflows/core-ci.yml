@@ -1,4 +1,4 @@
-name: Windows combat core tests (not a mod)
+name: Epic Fight core and native SDK checks
 on:
   push:
   workflow_dispatch:
@@ -12,3 +12,32 @@ jobs:
       - run: cmake -S . -B build -A x64
       - run: cmake --build build --config Release
       - run: ctest --test-dir build -C Release --output-on-failure
+      - run: python tools/test_cache.py
+  native:
+    needs: core
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: xmake-io/github-action-setup-xmake@3a1a5dddfc7fa625d9a698738334bf55655a861a
+        with:
+          xmake-version: latest
+      - uses: ZhongRuoyu/setup-llvm@v0
+        with:
+          llvm-version: 22
+      - run: xmake repo -u
+      - run: xmake f -a x64 -m release -p windows --target_type=client -y
+      - run: xmake build -v -y EpicFightLeviLamina
+      - name: Inspect native SDK observer (not playable)
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem bin/EpicFightLeviLamina -Filter *.dll -Recurse | Select-Object -First 1
+          if (!$dll) { throw 'Native DLL missing' }
+          if (!(Test-Path bin/EpicFightLeviLamina/manifest.json)) { throw 'Manifest missing' }
+          'READ-ONLY SDK OBSERVER. No Epic Fight gameplay, animations, networking or collision. Do not treat as a playable release.' | Set-Content bin/EpicFightLeviLamina/STATUS.txt
+          Get-FileHash $dll.FullName -Algorithm SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EpicFight-native-SDK-observer-NOT-PLAYABLE
+          path: bin/EpicFightLeviLamina/
+          if-no-files-found: error
