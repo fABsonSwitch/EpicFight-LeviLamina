@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Lossless source-space EFAC v1 cache; not Bedrock rendering data."""
 import argparse, collections, hashlib, json, math, pathlib, struct, zipfile
+import rig_cache
 SHA='e8029554e4056da805edd4a86b99fc872c9ec4e6b4d2e7658a4184a6f8754e43'
 PREFIX='assets/epicfight/animmodels/'
 def canonical(x):
@@ -68,7 +69,7 @@ def convert(jar,out):
     cache=encode(clips)
     if decode(cache)!=clips:raise ValueError('lossy conversion')
     out.mkdir(parents=True,exist_ok=True)
-    payloads={'animations.efac':cache,'rigs.json':canonical(rigs),'metadata.json':canonical(metadata),'skills.json':canonical(skills),'upstream-notices.json':canonical(notices)}
+    payloads={'animations.efac':cache,'rigs.json':canonical(rigs),'armatures.efrg':rig_cache.encode(rigs),'metadata.json':canonical(metadata),'skills.json':canonical(skills),'upstream-notices.json':canonical(notices)}
     for name,data in payloads.items():(out/name).write_bytes(data)
     report={'source_sha256':SHA,'clip_count':len(clips),'keyframes':sum(len(t['time']) for c in clips.values() for t in c['animation']),'rig_files':len(rigs),'metadata_files':len(metadata),'skill_files':len(skills),'non_strict_tracks':[[p,t['name']] for p,c in clips.items() for t in c['animation'] if any(a>=b for a,b in zip(t['time'],t['time'][1:]))],'assets':{n:hashlib.sha256(d).hexdigest() for n,d in payloads.items()}}
     (out/'inventory.json').write_bytes(canonical(report));return report

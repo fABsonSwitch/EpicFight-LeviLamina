@@ -14,6 +14,8 @@ jobs:
       - run: ctest --test-dir build -C Release --output-on-failure
       - run: python tools/test_cache.py build/fixture.efac
       - run: build/Release/cacheTests.exe build/fixture.efac
+      - run: python tools/rig_cache.py build/fixture.efrg
+      - run: build/Release/rigTests.exe build/fixture.efrg
   native:
     needs: core
     runs-on: windows-latest
