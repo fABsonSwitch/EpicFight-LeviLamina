@@ -7,8 +7,7 @@ int main(int argc,char** argv){
   auto lib=load(argv[1]);
   if(argc==3){
    assert(std::string(argv[2])=="original");
-   assert(lib.clips.size()==376&&lib.tracks==7408&&lib.keys==35181);
-   assert(lib.matrixKeys==34213&&lib.trsKeys==968&&lib.nonMonotonicTracks==7);
+   assert(referenceInventory(lib));
   }else{
    assert(lib.clips.size()==1&&lib.tracks==1&&lib.keys==3);
    assert(lib.matrixKeys==2&&lib.trsKeys==1&&lib.nonMonotonicTracks==1);
@@ -19,6 +18,16 @@ int main(int argc,char** argv){
    assert(t.metadata=="{\"extra\":true}"&&c.metadata=="{\"meta\":\"source\"}");
   }
   std::cout<<lib.clips.size()<<" clips, "<<lib.tracks<<" tracks, "<<lib.keys<<" keys, "<<lib.nonMonotonicTracks<<" non-monotonic tracks\n";
+  IndexedLibrary index(std::move(lib));
+  if(argc==3){
+   assert(index.clip("biped/combat/sword_auto1"));
+   assert(index.clip("biped/combat/sword_auto2"));
+   assert(index.clip("biped/combat/sword_auto3"));
+  }else{
+   assert(index.clip("sword"));assert(index.track("sword","Hand_R"));
+   assert(!index.clip("missing"));assert(!index.track("sword","missing"));
+   assert(!referenceInventory(index.inventory()));
+  }
   return 0;
  }
  auto rejected=[](std::span<const std::byte> b){try{decode(b);return false;}catch(std::runtime_error const&){return true;}};

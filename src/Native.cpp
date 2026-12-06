@@ -4,11 +4,15 @@
 #include "ll/api/memory/Hook.h"
 #include "mc/client/player/LocalPlayer.h"
 #include "mc/legacy/ActorRuntimeID.h"
+#include "cache.hpp"
 #include <Windows.h>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
+#include <filesystem>
+#include <memory>
+#include <exception>
 namespace epic_native {
 static std::atomic<bool> enabled{false};
 static std::atomic<unsigned> generation{0};
@@ -42,6 +46,25 @@ LL_TYPE_INSTANCE_HOOK(PlayerTick,ll::memory::HookPriority::Normal,LocalPlayer,&L
 }
 class Mod{
  bool installed=false;
+ std::unique_ptr<epic::cache::IndexedLibrary> assets;
+ static inline int moduleAnchor=0;
+ void loadAssets(){
+   // Resolve alongside this DLL, never from the process working directory.
+   HMODULE dll=nullptr;
+   if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,reinterpret_cast<LPCWSTR>(&moduleAnchor),&dll)){logger().warn("Epic Fight asset directory unavailable");return;}
+   wchar_t path[32768];auto n=GetModuleFileNameW(dll,path,32768);
+   if(!n||n>=32768){logger().warn("Epic Fight DLL path unavailable");return;}
+   auto file=std::filesystem::path(path).parent_path()/L"resources"/L"animations.efac";
+   try{
+     if(!std::filesystem::exists(file)){logger().info("Epic Fight: no local animation cache installed; observer only");return;}
+     auto decoded=epic::cache::load(file);
+     if(!epic::cache::referenceInventory(decoded)){logger().warn("Epic Fight: unexpected animation inventory; cache rejected");return;}
+     auto candidate=std::make_unique<epic::cache::IndexedLibrary>(std::move(decoded));
+     if(!candidate->clip("biped/combat/sword_auto1")||!candidate->clip("biped/combat/sword_auto2")||!candidate->clip("biped/combat/sword_auto3")){logger().warn("Epic Fight: sword clips absent; cache rejected");return;}
+     logger().info("Epic Fight: indexed {} clips and {} keyframes; rendering not connected",candidate->inventory().clips.size(),candidate->inventory().keys);
+     assets=std::move(candidate);
+   }catch(std::exception const& e){logger().warn("Epic Fight: local cache rejected: {}",e.what());}
+ }
 public:
  static Mod& instance(){static Mod m;return m;}
  bool load(){logger().info("EpicFight native SDK observer 0.0.2; gameplay integration not enabled");return true;}
@@ -49,11 +72,12 @@ public:
    if(installed)return true;
    try{
       if(!versionOK()){logger().warn("Unsupported runtime; no hooks installed");return true;}
+      loadAssets();
       if(PlayerTick::hook(true)!=0){logger().error("LocalPlayer tick hook unavailable");return true;}
       installed=true;generation.fetch_add(1);enabled=true;return true;
    }catch(...){return false;}
  }
- bool disable(){enabled=false;generation.fetch_add(1);if(!installed)return true;if(!PlayerTick::unhook(true))return false;installed=false;return true;}
+ bool disable(){enabled=false;generation.fetch_add(1);if(!installed){assets.reset();return true;}if(!PlayerTick::unhook(true))return false;installed=false;assets.reset();return true;}
 };
 }
 LL_REGISTER_MOD(epic_native::Mod,epic_native::Mod::instance());

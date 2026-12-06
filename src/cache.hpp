@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -10,6 +11,8 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <unordered_set>
 #include <vector>
 namespace epic::cache {
@@ -80,5 +83,51 @@ inline Library load(std::filesystem::path const& path){
  std::vector<std::byte> bytes(static_cast<std::size_t>(size));
  file.seekg(0);if(!file.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(bytes.size())))throw std::runtime_error("cannot read EFAC");
  return decode(bytes);
+}
+}
+
+namespace epic::cache {
+// Owns an immutable decoded library. Indices are built once at import;
+// lookups are allocation-free and never depend on source ordering.
+class IndexedLibrary {
+ Library library_;
+ struct NameIndex { std::string_view name; std::size_t index; };
+ std::vector<NameIndex> clips_;
+ std::vector<std::vector<NameIndex>> tracks_;
+ static void order(std::vector<NameIndex>& a){
+  std::sort(a.begin(),a.end(),[](auto const& x,auto const& y){return x.name<y.name;});
+  for(std::size_t i=1;i<a.size();++i)if(a[i-1].name==a[i].name)throw std::runtime_error("duplicate animation index");
+ }
+ static NameIndex const* find(std::vector<NameIndex> const& a,std::string_view name){
+  auto i=std::lower_bound(a.begin(),a.end(),name,[](auto const& x,auto y){return x.name<y;});
+  return i!=a.end()&&i->name==name?&*i:nullptr;
+ }
+public:
+ explicit IndexedLibrary(Library data):library_(std::move(data)){
+  clips_.reserve(library_.clips.size());tracks_.resize(library_.clips.size());
+  for(std::size_t i=0;i<library_.clips.size();++i){
+   auto const& c=library_.clips[i];clips_.push_back({c.name,i});
+   auto& ix=tracks_[i];ix.reserve(c.tracks.size());
+   for(std::size_t j=0;j<c.tracks.size();++j)ix.push_back({c.tracks[j].name,j});
+   order(ix);
+  }
+  order(clips_);
+ }
+ // Views point into owned storage; copying/moving is intentionally disallowed.
+ IndexedLibrary(IndexedLibrary const&)=delete;
+ IndexedLibrary& operator=(IndexedLibrary const&)=delete;
+ IndexedLibrary(IndexedLibrary&&)=delete;
+ IndexedLibrary& operator=(IndexedLibrary&&)=delete;
+ Library const& inventory()const noexcept{return library_;}
+ Clip const* clip(std::string_view name)const{
+  auto i=find(clips_,name);return i?&library_.clips[i->index]:nullptr;
+ }
+ Track const* track(std::string_view clipName,std::string_view trackName)const{
+  auto i=find(clips_,clipName);if(!i)return nullptr;
+  auto j=find(tracks_[i->index],trackName);return j?&library_.clips[i->index].tracks[j->index]:nullptr;
+ }
+};
+inline bool referenceInventory(Library const& l){
+ return l.clips.size()==376&&l.tracks==7408&&l.keys==35181&&l.matrixKeys==34213&&l.trsKeys==968&&l.nonMonotonicTracks==7;
 }
 }

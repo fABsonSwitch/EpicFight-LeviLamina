@@ -11,3 +11,5 @@
 - Do not ship observer as playable or claim compatibility merely because a policy test passes.
 
 - EFAC C++ source-cache importer: bounded file and record counts, exact matrix/TRS preservation and non-monotonic track flags. Original JAR inventory directly verified: 376 clips, 7,408 tracks, 35,181 keys (34,213 matrix, 968 TRS), seven out-of-order tracks. Python-to-C++ fixture test added. Source-space matrix-to-joint conversion and Bedrock renderer still pending. Local full-cache check: cacheTests <cache-file> original.
+
+- Indexed EFAC lookup now owned by the native mod lifecycle, with optional local resources/animations.efac loaded relative to the DLL after the runtime version check, source inventory and sword clip checks, and cleanup on disable. No restricted source assets are uploaded; absence of a cache leaves the read-only observer unchanged. Index supports allocation-free lookup, but native animation rendering and actual gameplay remain unconnected. Windows compilation and fixture tests pending.
