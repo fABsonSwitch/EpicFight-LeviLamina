@@ -5,6 +5,7 @@
 #include "mc/client/player/LocalPlayer.h"
 #include "mc/legacy/ActorRuntimeID.h"
 #include "cache.hpp"
+#include "rig.hpp"
 #include "mc/world/actor/ActorSwingSource.h"
 #include "mc/world/item/HandSlot.h"
 #include <Windows.h>
@@ -63,6 +64,35 @@ LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&
 class Mod{
  bool tickInstalled=false,swingInstalled=false;
  std::unique_ptr<epic::cache::IndexedLibrary> assets;
+ struct SwordPoseAssets {
+   epic::rig::Rig rig;
+   std::array<epic::rig::BoundClip,3> clips;
+ };
+ std::unique_ptr<SwordPoseAssets> swordPoses;
+ void loadSwordPoses(std::filesystem::path const& file){
+   try{
+     if(!std::filesystem::exists(file)){logger().info("Epic Fight: no local armature cache; pose binding unavailable");return;}
+     auto rigs=epic::rig::load(file);
+     std::size_t jointCount=0;for(auto const& rig:rigs)jointCount+=rig.joints.size();
+     if(rigs.size()!=14||jointCount!=250)throw std::runtime_error("unexpected source armature inventory");
+     auto biped=std::find_if(rigs.begin(),rigs.end(),[](auto const& rig){return rig.name=="entity/biped";});
+     if(biped==rigs.end())throw std::runtime_error("source biped missing");
+     if(std::none_of(biped->joints.begin(),biped->joints.end(),[](auto const& j){return j.name=="Tool_R";}))throw std::runtime_error("source weapon socket missing");
+     auto candidate=std::make_unique<SwordPoseAssets>();candidate->rig=std::move(*biped);
+     constexpr std::array<std::string_view,3> names{"biped/combat/sword_auto1","biped/combat/sword_auto2","biped/combat/sword_auto3"};
+     epic::rig::Sample scratch;
+     for(std::size_t i=0;i<names.size();++i){
+       auto clip=assets->clip(names[i]);if(!clip)throw std::runtime_error("sword animation missing");
+       auto bound=epic::rig::bind(candidate->rig,*clip);
+       if(!bound)throw std::runtime_error("sword animation armature mismatch");
+       for(unsigned frame=0;frame<=12;++frame)if(!epic::rig::evaluate(candidate->rig,*bound,frame/20.f,scratch))throw std::runtime_error("invalid source sword pose");
+       candidate->clips[i]=std::move(*bound);
+     }
+     swordPoses=std::move(candidate);
+     logger().info("Epic Fight: three sword clips bound and sampled against source biped; native rendering not connected");
+   }catch(std::exception const& e){logger().warn("Epic Fight: local armature cache rejected: {}",e.what());}
+ }
+ void clearAssets(){swordPoses.reset();assets.reset();}
  static inline int moduleAnchor=0;
  void loadAssets(){
    // Resolve alongside this DLL, never from the process working directory.
@@ -79,6 +109,7 @@ class Mod{
      if(!candidate->clip("biped/combat/sword_auto1")||!candidate->clip("biped/combat/sword_auto2")||!candidate->clip("biped/combat/sword_auto3")){logger().warn("Epic Fight: sword clips absent; cache rejected");return;}
      logger().info("Epic Fight: indexed {} clips and {} keyframes; rendering not connected",candidate->inventory().clips.size(),candidate->inventory().keys);
      assets=std::move(candidate);
+     loadSwordPoses(file.parent_path()/L"armatures.efrg");
    }catch(std::exception const& e){logger().warn("Epic Fight: local cache rejected: {}",e.what());}
  }
 public:
@@ -90,7 +121,7 @@ public:
    try{
       if(!versionOK()){logger().warn("Unsupported runtime; no hooks installed");return true;}
       loadAssets();
-      if(PlayerTick::hook(true)!=0){logger().error("LocalPlayer tick hook unavailable");assets.reset();return false;}
+      if(PlayerTick::hook(true)!=0){logger().error("LocalPlayer tick hook unavailable");clearAssets();return false;}
       tickInstalled=true;
       if(PlayerSwing::hook(true)!=0){logger().error("LocalPlayer swing hook unavailable; reverting observer");if(!disable())logger().error("Epic Fight: hook rollback incomplete");return false;}
       swingInstalled=true;acceptedSwings.store(0);generation.fetch_add(1);enabled=true;return true;
@@ -100,7 +131,7 @@ public:
    enabled=false;generation.fetch_add(1);bool ok=true;
    if(swingInstalled){if(PlayerSwing::unhook(true))swingInstalled=false;else ok=false;}
    if(tickInstalled){if(PlayerTick::unhook(true))tickInstalled=false;else ok=false;}
-   assets.reset();acceptedSwings.store(0);return ok;
+   clearAssets();acceptedSwings.store(0);return ok;
  }
 };
 }
