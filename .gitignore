@@ -1,0 +1,7 @@
+/build/
+/generated/
+/reference/
+*.jar
+*.efac
+*.dll
+*.zip
