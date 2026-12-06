@@ -46,7 +46,12 @@ jobs:
             'ActorRenderer.h' = 'render\(|renderModel|setupAnim|\$render'
             'HumanoidMobRenderer.h' = 'render\(|renderModel|setupAnim|\$render'
             'ActorAnimationController.h' = 'animate|update|tick|bone|pose'
-            'ActorAnimationPlayer.h' = 'animate|update|tick|bone|pose'
+            'ActorAnimationPlayer.h' = 'applyToPose|buildBoneToPartMapping'
+            'BoneOrientation.h' = 'rotation|translation|scale|quaternion|TypedStorage'
+            'AnimationComponent.h' = 'bone|Bone|actor|Actor|hierarchy|Hierarchy'
+            'SkeletalHierarchyIndex.h' = 'class|struct|index|Index|TypedStorage'
+            'PlayerRenderer.h' = 'render|Render|pose|Pose'
+            'MobRenderer.h' = 'render|Render|pose|Pose'
             'ModelPart.h' = 'rotation|Rotation|position|Position|transform|Transform'
             'ActorRenderData.h' = 'actor|Actor|model|Model'
             'HurtParameters.h' = 'struct|class|bool|float'
@@ -69,7 +74,8 @@ jobs:
               if ($seen.ContainsKey($key)) { continue }
               $seen[$key] = $true
               Write-Host "SDK DECLARATIONS: $($header.Name) ($($header.FullName))"
-              Select-String -Path $header.FullName -Pattern $patterns[$header.Name] | Select-Object -First 25 | ForEach-Object { Write-Host $_.Line.Trim() }
+              $context = if ($header.Name -in @('ActorAnimationPlayer.h','ModelPart.h','BoneOrientation.h','AnimationComponent.h','SkeletalHierarchyIndex.h','PlayerRenderer.h','MobRenderer.h')) { 12 } else { 0 }
+              Select-String -Path $header.FullName -Pattern $patterns[$header.Name] -Context 0,$context | Select-Object -First 25 | ForEach-Object { Write-Host $_.Line.Trim(); if ($context -gt 0) { $_.Context.PostContext | ForEach-Object { Write-Host $_.Trim() } } }
             }
           }
           if ($seen.Count -eq 0) { Write-Warning 'No installed SDK declarations found; native hook signatures remain unverified.' }
