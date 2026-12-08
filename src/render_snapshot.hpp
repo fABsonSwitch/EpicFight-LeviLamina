@@ -43,6 +43,21 @@ public:
   std::copy_n(frame_.skin.begin(),frame_.count,out.skin.begin());return true;
  }
 };
+// Visual-only sub-tick time. Never advance more than one game tick beyond
+// the latest authoritative preview sample. Stale frames fall back to stock.
+// Collision uses its separate tick-time sweep, not this visual clock.
+inline std::optional<float> renderTime(Frame const& f,Time now){
+ if(f.clip.clip>=reference::sword.size()||!std::isfinite(f.clip.seconds)||f.clip.seconds<0||
+    f.clip.seconds>reference::sword[f.clip.clip].duration+1e-6||
+    now<f.published||now-f.published>std::chrono::milliseconds(100))return {};
+ double partial=std::clamp(std::chrono::duration<double>(now-f.published).count(),0.,.05);
+ return static_cast<float>(std::min(reference::sword[f.clip.clip].duration,static_cast<double>(f.clip.seconds)+partial));
+}
+inline bool sampleFrame(Frame const& f,Time now,rig::Rig const& r,rig::BoundClip const& clip,rig::Sample& scratch){
+ auto t=renderTime(f,now);
+ if(!t||!f.count||f.count!=r.joints.size())return false;
+ return rig::evaluate(r,clip,*t,scratch);
+}
 // Render adapter entry point: actual owner/rig calibration remains the
 // responsibility of the concrete SDK hook. Never infer identity from
 // a reused model pointer or write to animation components outside rendering.

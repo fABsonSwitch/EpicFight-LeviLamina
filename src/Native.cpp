@@ -137,9 +137,9 @@ LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&
   return result;
  }
 // Confirmed by actual 26.60.13 SDK declarations in run 48100595423.
-// Read-only integration: consume the source pose only for the matching actor.
-// Do not overwrite mTransform: Vec3[3] semantic order and target bind basis
-// need live calibration. The controller may also be nested or layered.
+// Read-only by default; experimental calibrated writes are opt-in.
+// Vec3[3] semantic order and target bind basis need live calibration.
+// The controller may also be nested or layered.
 using BoneMap=std::unordered_map<::SkeletalHierarchyIndex,std::vector<::BoneOrientation>>;
 LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnimationControllerPlayer,&ActorAnimationControllerPlayer::$applyToPose,void,
  ::ApplyAnimationContext const& context,::RenderParams& params,BoneMap& dest,float weight){
@@ -162,7 +162,7 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
    {
     std::unique_lock lock(previewMutex,std::try_to_lock);
     if(lock.owns_lock()&&enabled.load()&&frame.generation==generation.load()&&calibration&&
-       renderMailbox.read(id,frame.generation,std::chrono::steady_clock::now(),frame)){
+       swordPoses&&renderMailbox.read(id,frame.generation,std::chrono::steady_clock::now(),frame)){
       auto& p=*calibration;
       std::vector<::BoneOrientation>* match=nullptr;
       for(auto& [key,bones]:dest){
@@ -179,7 +179,13 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
         std::memcpy(v.rest.data(),std::addressof(*b.mDefaultTransform),sizeof(v.rest));
        }
        static thread_local epic::adapter::Result result;
-       if(epic::adapter::evaluate(p,{input.data(),match->size()},{frame.skin.data(),frame.count},result)){
+       static thread_local epic::rig::Sample visualScratch;
+       // Resample source joints at a bounded sub-tick time; never lerp raw
+       // skin matrices (which can introduce non-orthogonal rotations).
+       auto visualTime=std::chrono::steady_clock::now();
+       if(frame.clip.clip<swordPoses->clips.size()&&
+          epic::render::sampleFrame(frame,visualTime,swordPoses->rig,swordPoses->clips[frame.clip.clip],visualScratch)&&
+          epic::adapter::evaluate(p,{input.data(),match->size()},{visualScratch.skin.data(),frame.count},result)){
         for(std::size_t i=0;i<match->size();++i)if(result.write[i]){
          auto& target=*(*match)[i].mTransform;
          std::memcpy(reinterpret_cast<std::byte*>(std::addressof(target))+p.slot*3*sizeof(float),result.rotation[i].data(),3*sizeof(float));

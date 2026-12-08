@@ -21,6 +21,21 @@ int main(){
  c.sleeping=true;assert(!render::retargetFrame(frame,map,stock,{},c,output));
  c.sleeping=false;c.firearm=true;assert(!render::retargetFrame(frame,map,stock,{},c,output));
  c.firearm=false;c.menu=true;assert(!render::retargetFrame(frame,map,stock,{},c,output));
+ // Interpolate from source joint keys rather than matrix elements.
+ rig::Rig rig;rig::Joint joint;joint.name="Root";joint.sourceId=0;rig.joints.push_back(joint);
+ rig::BoundClip clip;clip.tracks.resize(1);
+ clip.tracks[0]={{0,{}},{.1,{{1,0,0},{},{1,1,1}}}};
+ rig::Sample scratch;
+ frame.clip={0,0};frame.published=now;frame.count=1;
+ auto half=now+std::chrono::milliseconds(25);
+ assert(render::sampleFrame(frame,half,rig,clip,scratch));
+ assert(std::abs(scratch.skin[0].m[3]-.25)<1e-6);
+ assert(render::sampleFrame(frame,now+std::chrono::milliseconds(75),rig,clip,scratch));
+ assert(std::abs(scratch.skin[0].m[3]-.5)<1e-6);
+ frame.clip.seconds=.59f;
+ assert(std::abs(*render::renderTime(frame,half)-.6f)<1e-6);
+ assert(!render::sampleFrame(frame,now+std::chrono::milliseconds(101),rig,clip,scratch));
+ frame.clip.clip=3;assert(!render::renderTime(frame,half));
  mail.clear();assert(!mail.read(id,1,now,frame));
  assert(mail.publish(id,1,{0,0},skin,now));
  assert(!mail.publish(id,1,{3,0},skin,now));assert(!mail.read(id,1,now,frame));
