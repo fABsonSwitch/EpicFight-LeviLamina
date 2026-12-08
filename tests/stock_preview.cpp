@@ -1,0 +1,25 @@
+#include "stock_preview.hpp"
+#include <cassert>
+using namespace epic;
+int main(){
+ using H=hierarchy::Bone;
+ std::array<H,17> b{{{"rightitem",6},{"head",5},{"root",-1},{"waist",2},{"leftleg",3},{"body",3},{"rightarm",5},{"leftarm",5},{"leftitem",7},{"rightleg",3},{"cape",5},{"jacket",5},{"leftpants",4},{"rightpants",9},{"leftsleeve",7},{"rightsleeve",6},{"hat",1}}};
+ rig::Rig r;r.name="entity/biped";
+ for(auto const& m:stockpreview::mapping)if(!m.source.empty()){rig::Joint j;j.name=m.source;j.sourceId=static_cast<unsigned>(r.joints.size());r.joints.push_back(j);}
+ auto p=stockpreview::make(b,r);assert(p&&p->bones.size()==17&&p->slot==1&&p->basis.m[0]==-1);
+ std::array<hierarchy::Bone,17> names{};
+ for(std::size_t i=0;i<17;++i)names[i]={p->bones[i].name,p->bones[i].parent};
+ hierarchy::Parents order{};assert(hierarchy::order(b,names,order));
+ std::array<adapter::Bone,17> input{};
+ for(std::size_t i=0;i<17;++i){input[i].name=names[i].name;input[i].parent=names[i].parent;input[i].current[6]=input[i].current[7]=input[i].current[8]=1;input[i].rest=input[i].current;}
+ assert(stockpreview::restCompatible(input));
+ std::array<pose::Matrix,10> skin{};
+ auto arm=std::find_if(r.joints.begin(),r.joints.end(),[](auto const& j){return j.name=="Arm_R";});
+ assert(arm!=r.joints.end());skin[arm->sourceId]=adapter::euler({.4,0,0});
+ adapter::Result out;assert(adapter::evaluate(*p,input,skin,out));
+ bool moved=false;for(std::size_t i=0;i<17;++i)if(names[i].name=="rightarm"){assert(out.write[i]);moved=std::abs(out.rotation[i][0])>1;}
+ assert(moved);
+ input[0].current[6]=0;assert(!stockpreview::restCompatible(input));
+ b[0].parent=-2;assert(!stockpreview::make(b,r));b[0].parent=7;assert(!stockpreview::make(b,r));b[0].parent=6;
+ b[1].name="custom";assert(!stockpreview::make(b,r));
+}

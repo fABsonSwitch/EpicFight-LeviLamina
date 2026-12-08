@@ -1,0 +1,76 @@
+#pragma once
+#include "rotation_adapter.hpp"
+#include "hierarchy.hpp"
+namespace epic::stockpreview {
+// Stock player observed in live calibration on Bedrock 1.26.60.5.
+// The source armature is corrected from Z-up to Y-up by rig.hpp.
+// Source right joints have +X, Bedrock right bones have -X. Source
+// front head UV occupies +Y before correction (thus -Z afterward).
+// Reflection in X is the provisional model-space basis; the native
+// Euler convention and resulting visual playback remain unverified.
+struct Mapping{std::string_view target,source;};
+inline constexpr std::array<Mapping,17> mapping{{
+ {"root","Root"},{"waist","Torso"},{"body","Chest"},{"head","Head"},
+ {"rightleg","Thigh_R"},{"leftleg","Thigh_L"},{"rightarm","Arm_R"},{"leftarm","Arm_L"},
+ {"rightitem","Tool_R"},{"leftitem","Tool_L"},{"cape",""},{"jacket",""},
+ {"leftpants",""},{"rightpants",""},{"leftsleeve",""},{"rightsleeve",""},{"hat",""}
+}};
+// Only the exact stock skeleton, all names once and validated topology.
+// Registry indices are not presumed parent-first. Reject ambiguity/cycles.
+inline std::optional<adapter::Profile> make(std::span<const hierarchy::Bone> target,rig::Rig const& source){
+ if(target.size()!=mapping.size()||source.name!="entity/biped")return {};
+ constexpr auto n=mapping.size();
+ std::array<int,n> map{},ordered{},inverse{};
+ inverse.fill(-1);
+ for(std::size_t i=0;i<n;++i){
+  auto p=target[i].parent;if(p< -1||p>=static_cast<int>(n)||p==static_cast<int>(i))return {};
+  auto entry=std::find_if(mapping.begin(),mapping.end(),[&](auto const& m){return m.target==target[i].name;});
+  if(entry==mapping.end())return {};
+  map[i]=static_cast<int>(entry-mapping.begin());
+  for(std::size_t j=0;j<i;++j)if(map[i]==map[j])return {};
+  // A stock profile must have one root named root.
+  if((p==-1)!=(target[i].name=="root"))return {};
+ }
+ // Verify the core topology before writing. Some layers differ by stock
+ // render variants; they are left untouched, but their chains must be valid.
+ auto namedParent=[&](std::string_view name,std::string_view parent){
+  for(auto const& b:target)if(b.name==name)return b.parent>=0&&target[static_cast<std::size_t>(b.parent)].name==parent;
+  return false;
+ };
+ // Arms attach to body, held items to the corresponding arms. If any
+ // variant differs, fail closed rather than moving an unknown model.
+ if(!namedParent("rightitem","rightarm")||!namedParent("leftitem","leftarm")||
+    !namedParent("rightarm","body")||!namedParent("leftarm","body")||
+    !namedParent("head","body")||!namedParent("waist","root"))return {};
+ adapter::Profile p;p.slot=1;p.radiansPerUnit=std::numbers::pi/180.;
+ p.basis.m[0]=-1;
+ for(std::size_t j=0;j<n;++j){
+  int found=-1;
+  for(std::size_t i=0;i<n;++i)if(inverse[i]<0&&(target[i].parent<0||inverse[static_cast<std::size_t>(target[i].parent)]>=0)){found=static_cast<int>(i);break;}
+  if(found<0)return {};
+  auto i=static_cast<std::size_t>(found);inverse[i]=static_cast<int>(j);ordered[j]=found;
+  auto const& m=mapping[static_cast<std::size_t>(map[i])];
+  int joint=-1;
+  if(!m.source.empty()){
+   auto it=std::find_if(source.joints.begin(),source.joints.end(),[&](auto const& s){return s.name==m.source;});
+   if(it==source.joints.end()||it->sourceId>=source.joints.size())return {};
+   joint=static_cast<int>(it->sourceId);
+  }
+  p.bones.push_back({std::string(m.target),target[i].parent<0?-1:inverse[static_cast<std::size_t>(target[i].parent)],joint});
+ }
+ return p;
+}
+// Live stock samples have 3 translation, 3 degree rotation and 3 scale
+// floats. Require the expected rest rotation/scale before automatic writes;
+// unknown model geometry or zero/non-finite scales remain vanilla.
+inline bool restCompatible(std::span<const adapter::Bone> bones){
+ if(bones.size()!=mapping.size())return false;
+ for(auto const& b:bones){
+  for(auto v:b.rest)if(!std::isfinite(v))return false;
+  for(auto v:b.current)if(!std::isfinite(v))return false;
+  for(unsigned i=3;i<6;++i)if(std::abs(b.rest[i])>0.001f)return false;
+  for(unsigned i=6;i<9;++i)if(std::abs(b.rest[i]-1)>0.001f||std::abs(b.current[i]-1)>0.001f)return false;
+ }
+ return true;
+}
+}

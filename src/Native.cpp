@@ -12,6 +12,7 @@
 #include "rotation_adapter.hpp"
 #include "mob_calibration.hpp"
 #include "hierarchy.hpp"
+#include "stock_preview.hpp"
 #include "mc/client/model/models/SkeletalHierarchy.h"
 #include "mc/client/model/models/SkeletalHierarchyBone.h"
 #include "mc/world/actor/animation/ActorSkeletalAnimationPlayer.h"
@@ -63,7 +64,8 @@ static epic::rig::Sample previewScratch;
 static epic::rig::Sample collisionPoseScratch;
 static epic::render::Mailbox renderMailbox;
 static std::optional<epic::adapter::Profile> calibration;
-static std::atomic<bool> writeReported{false};
+static std::atomic<unsigned> writtenClips{0};
+static bool autoPreview=false;
 static bool previewReported=false,sweepReported=false;
 static epic::sweep::Samples sweepScratch;
 static auto& logger(){return ll::mod::NativeMod::current()->getLogger();}
@@ -234,28 +236,31 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
    static thread_local epic::render::Frame frame;
    if(!renderMailbox.read(id,generation.load(),std::chrono::steady_clock::now(),frame))return;
    if(dest.empty())return;
-   // Experimental write path, off unless an explicit local calibration
-   // profile was loaded. Match exactly one hierarchy; no partial mutation.
+   // Experimental sword rendering: exact stock rig only, or an explicit local profile.
+   // Resolve -2 using registered topology; no partial mutation.
    {
     std::unique_lock lock(previewMutex,std::try_to_lock);
-    if(lock.owns_lock()&&enabled.load()&&frame.generation==generation.load()&&calibration&&
+    if(lock.owns_lock()&&enabled.load()&&frame.generation==generation.load()&&(calibration||autoPreview)&&
        swordPoses&&renderMailbox.read(id,frame.generation,std::chrono::steady_clock::now(),frame)){
-      auto& p=*calibration;
       std::vector<::BoneOrientation>* match=nullptr;
       epic::hierarchy::Parents targetOrder{};
-      std::array<epic::hierarchy::Bone,epic::hierarchy::maxBones> profileBones{};
-      for(std::size_t i=0;i<p.bones.size();++i)profileBones[i]={p.bones[i].name,p.bones[i].parent};
+      std::optional<epic::adapter::Profile> automatic;
       for(auto& [key,bones]:dest){
-       if(bones.size()!=p.bones.size())continue;
+       if(bones.size()!=(calibration?calibration->bones.size():epic::stockpreview::mapping.size()))continue;
        epic::hierarchy::Parents parents{},order{};
        if(!resolveParents(key,bones,parents))continue;
-       std::array<epic::hierarchy::Bone,epic::hierarchy::maxBones> target{};
+       std::array<epic::hierarchy::Bone,epic::hierarchy::maxBones> target{},profileBones{};
        for(std::size_t i=0;i<bones.size();++i)target[i]={(*bones[i].mName).getString(),parents[i]};
-       if(epic::hierarchy::order({target.data(),bones.size()},{profileBones.data(),p.bones.size()},order)){
-        if(match){match=nullptr;break;}match=&bones;targetOrder=order;
+       auto candidate=calibration?std::optional<epic::adapter::Profile>{}:epic::stockpreview::make({target.data(),bones.size()},swordPoses->rig);
+       if(!calibration&&!candidate)continue;
+       auto const& profile=calibration?*calibration:*candidate;
+       for(std::size_t i=0;i<profile.bones.size();++i)profileBones[i]={profile.bones[i].name,profile.bones[i].parent};
+       if(epic::hierarchy::order({target.data(),bones.size()},{profileBones.data(),profile.bones.size()},order)){
+        if(match){match=nullptr;break;}match=&bones;targetOrder=order;automatic=std::move(candidate);
        }
       }
       if(match){
+       auto const& p=calibration?*calibration:*automatic;
        std::array<epic::adapter::Bone,epic::rig::maxJoints> input{};
        for(std::size_t i=0;i<match->size();++i){
         auto const& b=(*match)[static_cast<std::size_t>(targetOrder[i])];auto& v=input[i];v.name=(*b.mName).getString();v.parent=p.bones[i].parent;
@@ -267,20 +272,21 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
        // Resample source joints at a bounded sub-tick time; never lerp raw
        // skin matrices (which can introduce non-orthogonal rotations).
        auto visualTime=std::chrono::steady_clock::now();
-       if(frame.clip.clip<swordPoses->clips.size()&&
+       if((calibration||epic::stockpreview::restCompatible({input.data(),match->size()}))&&frame.clip.clip<swordPoses->clips.size()&&
           epic::render::sampleFrame(frame,visualTime,swordPoses->rig,swordPoses->clips[frame.clip.clip],visualScratch)&&
           epic::adapter::evaluate(p,{input.data(),match->size()},{visualScratch.skin.data(),frame.count},result)){
         for(std::size_t i=0;i<match->size();++i)if(result.write[i]){
          auto& target=*(*match)[static_cast<std::size_t>(targetOrder[i])].mTransform;
          std::memcpy(reinterpret_cast<std::byte*>(std::addressof(target))+p.slot*3*sizeof(float),result.rotation[i].data(),3*sizeof(float));
         }
-        if(!writeReported.exchange(true))logger().warn("Epic Fight: experimental calibrated sword rotations applied; in-game validation required");
+        auto bit=1u<<frame.clip.clip;
+        if(!(writtenClips.fetch_or(bit)&bit))logger().warn("EPIC_SWORD_POSE_WRITTEN clip={} automatic={} (visual verification required)",frame.clip.clip,!calibration);
        }
       }
     }
    }
    if(renderObserved.exchange(true))return;
-   logger().info("Epic Fight: controller pose callback matched local source sword frame {}; {} target hierarchies (read only)",frame.clip.clip,dest.size());
+   logger().info("Epic Fight: controller pose callback matched local source sword frame {}; {} target hierarchies",frame.clip.clip,dest.size());
    std::size_t reported=0;
    for(auto const& [hierarchy,bones]:dest){
      epic::hierarchy::Parents parents{};
@@ -341,11 +347,12 @@ class Mod{
         logger().warn("Epic Fight: opt-in experimental local rotation preview enabled");
        }catch(std::exception const& e){logger().warn("Epic Fight: calibration rejected: {}",e.what());}
      }
-     {std::lock_guard lock(previewMutex);calibration=std::move(profile);writeReported=false;swordPoses=std::move(candidate);previewClock.clear();renderMailbox.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}
-     logger().info("Epic Fight: three sword clips bound and sampled against source biped; native rendering not connected");
+     bool automatic=!std::filesystem::exists(profilePath)&&!std::filesystem::exists(file.parent_path()/L"disable-sword-preview.flag");
+     {std::lock_guard lock(previewMutex);calibration=std::move(profile);autoPreview=automatic;writtenClips=0;swordPoses=std::move(candidate);previewClock.clear();renderMailbox.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}
+     logger().info("Epic Fight: three sword clips bound; experimental automatic stock-rig rendering available unless disabled");
    }catch(std::exception const& e){logger().warn("Epic Fight: local armature cache rejected: {}",e.what());}
  }
- void clearAssets(){{std::lock_guard lock(previewMutex);swordPoses.reset();calibration.reset();writeReported=false;previewClock.clear();renderMailbox.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}assets.reset();}
+ void clearAssets(){{std::lock_guard lock(previewMutex);swordPoses.reset();calibration.reset();autoPreview=false;writtenClips=0;previewClock.clear();renderMailbox.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}assets.reset();}
  static inline int moduleAnchor=0;
  void loadAssets(){
    // Resolve alongside this DLL, never from the process working directory.
@@ -369,7 +376,7 @@ class Mod{
  }
 public:
  static Mod& instance(){static Mod m;return m;}
- bool load(){logger().info("EpicFight native SDK observer 0.0.2; gameplay integration not enabled");return true;}
+ bool load(){logger().info("EpicFight experimental sword animation preview 0.0.2; vanilla damage and multiplayer unchanged");return true;}
  bool enable(){
    if(tickInstalled&&swingInstalled&&attackInstalled&&poseInstalled)return true;
    if(tickInstalled||swingInstalled||attackInstalled||poseInstalled||skeletalInstalled){logger().warn("Epic Fight: partial hook state; disable before retrying");return false;}
