@@ -6,6 +6,8 @@
 #include "mc/legacy/ActorRuntimeID.h"
 #include "cache.hpp"
 #include "rig.hpp"
+#include "preview.hpp"
+#include "mc/world/item/ItemStack.h"
 #include "mc/world/actor/ActorSwingSource.h"
 #include "mc/world/item/HandSlot.h"
 #include <Windows.h>
@@ -16,12 +18,24 @@
 #include <filesystem>
 #include <memory>
 #include <exception>
+#include <mutex>
 namespace epic_native {
 static std::atomic<bool> enabled{false};
 static std::atomic<unsigned> generation{0};
 // Diagnostic only: accepted swings are not synonymous with raw attack intent.
 // Keep no actor pointers across callbacks and do not send or suppress packets.
 static std::atomic<std::uint64_t> acceptedSwings{0};
+struct SwordPoseAssets{
+ epic::rig::Rig rig;
+ std::array<epic::rig::BoundClip,3> clips;
+};
+// Protect immutable asset lifetime and the single local preview clock across
+// tick, swing and loader callbacks. No actor pointers survive callbacks.
+static std::mutex previewMutex;
+static std::unique_ptr<SwordPoseAssets> swordPoses;
+static epic::preview::Clock previewClock;
+static epic::rig::Sample previewScratch;
+static bool previewReported=false;
 static auto& logger(){return ll::mod::NativeMod::current()->getLogger();}
 static bool versionOK(){
  auto v=ll::getLoaderVersion();
@@ -41,14 +55,22 @@ LL_TYPE_INSTANCE_HOOK(PlayerTick,ll::memory::HookPriority::Normal,LocalPlayer,&L
  static thread_local Observation previous;
  try{
    auto g=generation.load();
-   if(!isAlive()||!hasRuntimeID()){previous={};return;}
+   if(!isAlive()||!hasRuntimeID()){previous={};std::lock_guard lock(previewMutex);previewClock.clear();return;}
    auto id=static_cast<std::uint64_t>(getRuntimeID().rawID);
    auto dim=static_cast<int>(getDimensionId());auto sleeping=isSleeping();
    if(!previous.ready||previous.gen!=g||previous.id!=id||previous.dim!=dim||previous.sleeping!=sleeping){
       logger().info("Epic Fight native lifecycle observer: dimension={} sleeping={}",dim,sleeping);
       previous={g,id,dim,true,sleeping};
    }
- }catch(...){previous={};}
+   if(sleeping){std::lock_guard lock(previewMutex);previewClock.clear();return;}
+   std::lock_guard lock(previewMutex);
+   if(!swordPoses)return;
+   auto frame=previewClock.tick({id,dim},epic::preview::sword(getCarriedItem().getTypeName()));
+   if(frame){
+     if(!epic::rig::evaluate(swordPoses->rig,swordPoses->clips[frame->clip],frame->seconds,previewScratch)){previewClock.clear();return;}
+     if(!previewReported){previewReported=true;logger().info("Epic Fight: native swing-driven source pose evaluated; no renderer or damage connected");}
+   }
+ }catch(...){previous={};std::lock_guard lock(previewMutex);previewClock.clear();}
 }
 // Exact signature observed in pinned 26.60.13 SDK LocalPlayer.h (CI run 47678436512).
 LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&LocalPlayer::$swing,bool,::ActorSwingSource source,::HandSlot hand){
@@ -58,17 +80,14 @@ LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&
    if(!isAlive()||!hasRuntimeID()||isSleeping())return result;
    auto previous=acceptedSwings.fetch_add(1,std::memory_order_relaxed);
    if(previous==0)logger().info("Epic Fight: native accepted mainhand attack swing observed (diagnostic; vanilla handling unchanged)");
+   std::lock_guard lock(previewMutex);
+   if(swordPoses)previewClock.swing({static_cast<std::uint64_t>(getRuntimeID().rawID),static_cast<int>(getDimensionId())},epic::preview::sword(getCarriedItem().getTypeName()));
  }catch(...){}
  return result;
 }
 class Mod{
  bool tickInstalled=false,swingInstalled=false;
  std::unique_ptr<epic::cache::IndexedLibrary> assets;
- struct SwordPoseAssets {
-   epic::rig::Rig rig;
-   std::array<epic::rig::BoundClip,3> clips;
- };
- std::unique_ptr<SwordPoseAssets> swordPoses;
  void loadSwordPoses(std::filesystem::path const& file){
    try{
      if(!std::filesystem::exists(file)){logger().info("Epic Fight: no local armature cache; pose binding unavailable");return;}
@@ -88,11 +107,11 @@ class Mod{
        for(unsigned frame=0;frame<=12;++frame)if(!epic::rig::evaluate(candidate->rig,*bound,frame/20.f,scratch))throw std::runtime_error("invalid source sword pose");
        candidate->clips[i]=std::move(*bound);
      }
-     swordPoses=std::move(candidate);
+     {std::lock_guard lock(previewMutex);swordPoses=std::move(candidate);previewClock.clear();previewReported=false;}
      logger().info("Epic Fight: three sword clips bound and sampled against source biped; native rendering not connected");
    }catch(std::exception const& e){logger().warn("Epic Fight: local armature cache rejected: {}",e.what());}
  }
- void clearAssets(){swordPoses.reset();assets.reset();}
+ void clearAssets(){{std::lock_guard lock(previewMutex);swordPoses.reset();previewClock.clear();previewReported=false;}assets.reset();}
  static inline int moduleAnchor=0;
  void loadAssets(){
    // Resolve alongside this DLL, never from the process working directory.
