@@ -1,5 +1,6 @@
 #include "host_sword.hpp"
 #include "world_sword.hpp"
+#include "targeted_sword.hpp"
 #include <cassert>
 using namespace epic;
 int main(){
@@ -57,4 +58,26 @@ int main(){
  assert(worldsword::querySweep(boxes,99,ledger,2,worldQuery,contact));
  assert(worldsword::querySweep(boxes,99,ledger,2,worldQuery,contact));
  assert(contacts==1);
+
+ // Host attack request is deferred to source contact time and consumed
+ // once, independently of the native result. No duplicate vanilla replay.
+ rig::Sample scratchForTest;sweep::Samples boxesForTest;
+ targetedsword::State state;preview::Identity attacker{99,0};
+ worldsword::ActorPose at{{0,0,0},0};
+ auto request=[&](std::uint64_t id=1){return targetedsword::Request{attacker,id,"minecraft:iron_sword",at};};
+ assert(state.begin(request()));assert(!state.begin(request(2)));
+ auto contact1=state.tick(attacker,"minecraft:iron_sword",at);assert(contact1&&contact1->clip==0&&contact1->target==1);
+ assert(targetedsword::touches(*contact1,r,clips[0],1,{{-.5,0,.35},{1,1,1}},scratchForTest,boxesForTest));
+ state.consume();assert(!state.tick(attacker,"minecraft:iron_sword",at));
+ for(int i=2;i<8;++i)assert(!state.tick(attacker,"minecraft:iron_sword",at));
+ assert(state.begin(request(2)));assert(!state.tick(attacker,"minecraft:iron_sword",at));
+ auto contact2=state.tick(attacker,"minecraft:iron_sword",at);assert(contact2&&contact2->clip==1&&contact2->target==2);
+ assert(!targetedsword::touches(*contact2,r,clips[1],1,{{100,0,100},{.1,.1,.1}},scratchForTest,boxesForTest));
+ assert(!state.tick(attacker,"minecraft:diamond_sword",at));
+ assert(!state.pending());assert(state.begin(request(2)));
+ assert(state.tick(attacker,"minecraft:iron_sword",at)->clip==0);
+ assert(!state.tick({99,1},"minecraft:iron_sword",at));
+ assert(state.begin(request(3)));
+ assert(!state.tick(attacker,"minecraft:iron_sword",{{100,0,0},0}));
+ assert(!state.pending());
 }
