@@ -20,6 +20,7 @@
 #include "mc/deps/core/string/HashedString.h"
 #include <unordered_map>
 #include <type_traits>
+#include <cstring>
 #include "mc/world/actor/ActorSwingSource.h"
 #include "mc/world/item/HandSlot.h"
 #include <Windows.h>
@@ -151,7 +152,17 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
      logger().info("Epic Fight: target hierarchy contains {} bones",bones.size());
      for(auto const& bone:bones){
        if(reported++>=128)return;
-       logger().info("Epic Fight: target bone {}",(*bone.mName).getString());
+       // SDK declares BoneOrientationTransform as a 36-byte Vec3[3].
+       // Report raw float slots rather than assuming their semantic ordering.
+       // Read object representations only; no target bone mutation.
+       static_assert(sizeof(::BoneOrientationTransform)==9*sizeof(float));
+       std::array<float,9> current{},rest{};
+       std::memcpy(current.data(),std::addressof(*bone.mTransform),sizeof(current));
+       std::memcpy(rest.data(),std::addressof(*bone.mDefaultTransform),sizeof(rest));
+       logger().info("Epic Fight: target bone {} parent={} rawCurrent=[{},{},{};{},{},{};{},{},{}] rawRest=[{},{},{};{},{},{};{},{},{}]",
+         (*bone.mName).getString(),*bone.mParentBoneIndex,
+         current[0],current[1],current[2],current[3],current[4],current[5],current[6],current[7],current[8],
+         rest[0],rest[1],rest[2],rest[3],rest[4],rest[5],rest[6],rest[7],rest[8]);
      }
    }
  }catch(...){}
@@ -169,6 +180,8 @@ class Mod{
      if(biped==rigs.end())throw std::runtime_error("source biped missing");
      auto tool=epic::sweep::toolIndex(*biped);if(!tool)throw std::runtime_error("source weapon socket missing");
      auto candidate=std::make_unique<SwordPoseAssets>();candidate->rig=std::move(*biped);candidate->toolIndex=*tool;
+     for(auto const& joint:candidate->rig.joints)
+       logger().info("Epic Fight: source joint {} id={} parent={}",joint.name,joint.sourceId,joint.parent);
      constexpr std::array<std::string_view,3> names{"biped/combat/sword_auto1","biped/combat/sword_auto2","biped/combat/sword_auto3"};
      epic::rig::Sample scratch;
      for(std::size_t i=0;i<names.size();++i){

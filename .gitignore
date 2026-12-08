@@ -5,3 +5,7 @@
 *.efac
 *.dll
 *.zip
+
+*.efrg
+/local-test/
+**/__pycache__/
