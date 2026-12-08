@@ -62,4 +62,21 @@ int main(){
  extended[17]=saved;extended[19].parent=18;
  auto right=index("rightarm");extended[right].parent=17;assert(!stockpreview::makeCompatible(extended,r));
  extended[right].parent=index("body");extended[right].rest[0]+=.5f;assert(!stockpreview::makeCompatible(extended,r));
+
+ // Cache owns its keys, validates rest changes, and never reuses stale
+ // mappings when the world/mod generation or current pose changes.
+ extended[right].rest[0]-=.5f;
+ stockpreview::ProfileCache cache;hierarchy::Parents cachedOrder{};
+ auto first=cache.get(extended,r,1,cachedOrder);assert(first);
+ extended[17].current[3]+=2;
+ assert(cache.get(extended,r,1,cachedOrder)==first);
+ extended[right].current[6]=0;
+ assert(!cache.get(extended,r,1,cachedOrder));
+ extended[right].current[6]=1;
+ assert(cache.get(extended,r,1,cachedOrder));
+ extended[right].rest[0]+=.25f;
+ assert(!cache.get(extended,r,1,cachedOrder));
+ extended[right].rest[0]-=.25f;
+ assert(cache.get(extended,r,2,cachedOrder));
+ assert(!cache.get(extended,r,0,cachedOrder));
 }
