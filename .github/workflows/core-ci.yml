@@ -17,6 +17,7 @@ jobs:
       - run: python tools/rig_cache.py build/fixture.efrg
       - run: build/Release/rigTests.exe build/fixture.efrg
       - run: python tools/test_prepare_local.py
+      - run: python tools/test_calibrate_player.py
   native:
     needs: core
     runs-on: windows-latest
@@ -119,7 +120,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path test-kit/tools -Force | Out-Null
           Copy-Item bin/EpicFightLeviLamina test-kit/native -Recurse
-          Copy-Item tools/convert.py,tools/rig_cache.py,tools/prepare_local.py test-kit/tools/
+          Copy-Item tools/convert.py,tools/rig_cache.py,tools/prepare_local.py,tools/calibrate_player.py test-kit/tools/
           Copy-Item docs/bedrock-test.md test-kit/START-HERE.md
           'EXPERIMENTAL NATIVE DIAGNOSTIC. Local JAR conversion required. Rotation writes off by default. No custom damage or multiplayer.' | Set-Content test-kit/native/STATUS.txt
           if (!(Test-Path test-kit/native/manifest.json)) { throw 'Missing native manifest in test kit' }
