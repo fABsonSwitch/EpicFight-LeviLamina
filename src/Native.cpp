@@ -60,6 +60,13 @@ static thread_local unsigned controllerDepth=0;
 // Diagnostic only: accepted swings are not synonymous with raw attack intent.
 // Keep no actor pointers across callbacks and do not send or suppress packets.
 static std::atomic<std::uint64_t> acceptedSwings{0},acceptedTargetAttacks{0};
+static std::atomic<unsigned> combatTraceMask{0};
+enum class Trace:unsigned{targetEntry,targetRejected,hostEntry,hostCause,hostClient,hostEligibility,hostBounds,hostVisibility,hostTick,hostMiss,renderMap,renderSample,renderAdapter,hostQueued};
+static void trace(Trace t,std::string_view message){
+ auto bit=1u<<static_cast<unsigned>(t);
+ if(!(combatTraceMask.fetch_or(bit,std::memory_order_relaxed)&bit))
+  ll::mod::NativeMod::current()->getLogger().info("EPIC_COMBAT_PATH {}",message);
+}
 struct SwordPoseAssets{
  epic::rig::Rig rig;
  epic::weaponpreview::Catalog catalog;
@@ -255,7 +262,9 @@ LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&
  // The target reference may cease to be valid during origin; do not access
  // the actor afterward or retain its address. No attack or packet replacement.
  LL_TYPE_INSTANCE_HOOK(TargetAttack,ll::memory::HookPriority::Normal,GameMode,&GameMode::$attack,bool,::Actor& target,::Vec3 const& hitPosition){
+  if(enabled.load())try{trace(Trace::targetEntry,"GameMode targeted attack entered");}catch(...){}
   auto result=origin(target,hitPosition);
+  if(!result&&enabled.load())try{trace(Trace::targetRejected,"GameMode returned false");}catch(...){}
   if(result&&enabled.load(std::memory_order_acquire)){
    try{
     if(acceptedTargetAttacks.fetch_add(1,std::memory_order_relaxed)==0)
@@ -270,9 +279,11 @@ LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&
 // paths remain vanilla. This hook does not synthesize attack packets.
 LL_TYPE_INSTANCE_HOOK(HostTargetAttack,ll::memory::HookPriority::Normal,Player,&Player::$attack,::ActorHurtResult,
  ::Actor& target,::SharedTypes::Legacy::ActorDamageCause const& cause){
- if(hostReplay||!enabled.load()||!hostSwordEnabled.load()||cause!=::SharedTypes::Legacy::ActorDamageCause::EntityAttack)
-  return origin(target,cause);
+ if(hostReplay||!enabled.load()||!hostSwordEnabled.load())return origin(target,cause);
  try{
+  trace(Trace::hostEntry,"Player::attack reached");
+  if(isClientSide()){trace(Trace::hostClient,"Player::attack on client; vanilla");return origin(target,cause);}
+  if(cause!=::SharedTypes::Legacy::ActorDamageCause::EntityAttack){trace(Trace::hostCause,"non-EntityAttack cause; vanilla");return origin(target,cause);}
   // A vanilla fallback must cancel an outstanding deferred request first.
   // Never call native origin while holding the preview mutex.
   auto cancel=[&](){
@@ -282,16 +293,16 @@ LL_TYPE_INSTANCE_HOOK(HostTargetAttack,ll::memory::HookPriority::Normal,Player,&
    if(auto* slot=hostSlot(id,false))slot->state.clear();
   };
   if(!hostEligible(*this)||target.isPlayer()||!target.isAlive()||!target.hasRuntimeID()||target.getDimensionId()!=getDimensionId()){
-   cancel();return origin(target,cause);
+   trace(Trace::hostEligibility,"host sword or target ineligible; vanilla");cancel();return origin(target,cause);
   }
-  auto p=worldPose(*this);if(!p||!actorBounds(target)){cancel();return origin(target,cause);}
-  if(!canAttack(target)||!canSee(target.getHeadPos(),::ShapeType::Collision)){cancel();return noHostHit();}
+  auto p=worldPose(*this);if(!p||!actorBounds(target)){trace(Trace::hostBounds,"host pose or target bounds unavailable; vanilla");cancel();return origin(target,cause);}
+  if(!canAttack(target)||!canSee(target.getHeadPos(),::ShapeType::Collision)){trace(Trace::hostVisibility,"native target attackability or visibility rejected");cancel();return noHostHit();}
   auto id=epic::preview::Identity{static_cast<std::uint64_t>(getRuntimeID().rawID),static_cast<int>(getDimensionId())};
   std::lock_guard lock(previewMutex);
   if(!enabled.load()||!hostSwordEnabled.load()||!swordPoses)return noHostHit();
   auto* slot=hostSlot(id,true);if(!slot)return noHostHit();
   if(slot->state.begin({id,static_cast<std::uint64_t>(target.getRuntimeID().rawID),getCarriedItem().getTypeName(),*p}))
-   logger().info("EPIC_HOST_SWORD_REQUEST accepted; native damage deferred to contact");
+   {trace(Trace::hostQueued,"first deferred host attack queued");logger().info("EPIC_HOST_SWORD_REQUEST accepted; native damage deferred to contact");}
   return noHostHit();
  }catch(...){return noHostHit();}
 }
@@ -299,6 +310,7 @@ LL_TYPE_INSTANCE_HOOK(HostPlayerTick,ll::memory::HookPriority::Normal,ServerPlay
  origin();
  if(!enabled.load()||!hostSwordEnabled.load())return;
  try{
+  trace(Trace::hostTick,"ServerPlayer::normalTick reached");
   if(!hasRuntimeID())return;
   auto id=epic::preview::Identity{static_cast<std::uint64_t>(getRuntimeID().rawID),static_cast<int>(getDimensionId())};
   auto gen=generation.load();
@@ -325,7 +337,7 @@ LL_TYPE_INSTANCE_HOOK(HostPlayerTick,ll::memory::HookPriority::Normal,ServerPlay
    auto clip=contact->clip;
    if(clip>=epic::reference::sword.size()||clip>=swordPoses->catalog.entries().size())return;
    if(!epic::targetedsword::touches(*contact,swordPoses->rig,swordPoses->catalog.entries()[clip].pose,
-      swordPoses->toolIndex,*b,collisionPoseScratch,sweepScratch))return;
+      swordPoses->toolIndex,*b,collisionPoseScratch,sweepScratch)){trace(Trace::hostMiss,"contact interval did not intersect selected target or sample rejected");return;}
    if(!slot->state.consume(*contact))return;
   }
   if(!hostEligible(*this)||!target->isAlive()||!enabled.load()||!hostSwordEnabled.load()||gen!=generation.load())return;
@@ -497,6 +509,7 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
         if(match){match=nullptr;break;}match=&bones;targetOrder=order;automatic=std::move(candidate);
        }
       }
+      if(!match)trace(Trace::renderMap,"no uniquely compatible target hierarchy");
       if(match){
        auto const& p=calibration?*calibration:(cached?*cached:*automatic);
        std::array<epic::adapter::Bone,epic::rig::maxJoints> input{};
@@ -510,9 +523,14 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
        // Resample source joints at a bounded sub-tick time; never lerp raw
        // skin matrices (which can introduce non-orthogonal rotations).
        auto visualTime=std::chrono::steady_clock::now();
-       if((calibration||epic::stockpreview::compatibleRest(p,{input.data(),match->size()}))&&frame.clip.clip<swordPoses->catalog.entries().size()&&
-          epic::render::sampleFrame(frame,visualTime,swordPoses->rig,swordPoses->catalog.entries()[frame.clip.clip].pose,visualScratch)&&
-          epic::adapter::evaluate(p,{input.data(),match->size()},{visualScratch.skin.data(),frame.count},result)){
+       bool matchedRest=(calibration||epic::stockpreview::compatibleRest(p,{input.data(),match->size()}));
+       bool sampled=matchedRest&&frame.clip.clip<swordPoses->catalog.entries().size()&&
+          epic::render::sampleFrame(frame,visualTime,swordPoses->rig,swordPoses->catalog.entries()[frame.clip.clip].pose,visualScratch);
+       bool evaluated=sampled&&epic::adapter::evaluate(p,{input.data(),match->size()},{visualScratch.skin.data(),frame.count},result);
+       if(!matchedRest)trace(Trace::renderMap,"target rest validation failed");
+       else if(!sampled)trace(Trace::renderSample,"source frame stale or sample failed");
+       else if(!evaluated)trace(Trace::renderAdapter,"source rotation adapter rejected pose");
+       if(evaluated){
         for(std::size_t i=0;i<match->size();++i)if(result.write[i]){
          auto& target=*(*match)[static_cast<std::size_t>(targetOrder[i])].mTransform;
          std::memcpy(reinterpret_cast<std::byte*>(std::addressof(target))+p.slot*3*sizeof(float),result.rotation[i].data(),3*sizeof(float));
@@ -692,7 +710,7 @@ public:
        if(SkeletalPose::hook(true)==0)skeletalInstalled=true;
        else logger().warn("Epic Fight: optional skeletal capture hook unavailable; controller capture remains enabled");
       }
-      renderObserved.store(false);acceptedSwings.store(0);acceptedTargetAttacks.store(0);generation.fetch_add(1);enabled=true;return true;
+      renderObserved.store(false);acceptedSwings.store(0);acceptedTargetAttacks.store(0);combatTraceMask.store(0);generation.fetch_add(1);enabled=true;return true;
    }catch(...){disable();return false;}
  }
  bool disable(){
