@@ -63,6 +63,42 @@ inline std::optional<adapter::Profile> make(std::span<const hierarchy::Bone> tar
 // Live stock samples have 3 translation, 3 degree rotation and 3 scale
 // floats. Require the expected rest rotation/scale before automatic writes;
 // unknown model geometry or zero/non-finite scales remain vanilla.
+// Mojang bedrock-samples resource_pack/models/entity/humanoid.custom.geo.json:
+// exact names and parents, with the rest translations measured in the user's
+// 1.26.60.5 stock player log. Do not infer topology for arbitrary mob rigs.
+struct StockEdge{std::string_view name,parent;std::array<float,3> translation;};
+inline constexpr std::array<StockEdge,17> stockEdges{{
+ {"root","",{0,-24,0}},{"waist","root",{0,12,0}},{"body","waist",{0,12,0}},
+ {"head","body",{0,0,0}},{"cape","body",{0,0,3}},{"hat","head",{0,0,0}},
+ {"leftarm","body",{5,-2,0}},{"leftsleeve","leftarm",{0,0,0}},{"leftitem","leftarm",{1,-7,1}},
+ {"rightarm","body",{-5,-2,0}},{"rightsleeve","rightarm",{0,0,0}},{"rightitem","rightarm",{-1,-7,1}},
+ {"leftleg","root",{1.9f,12,0}},{"leftpants","leftleg",{0,0,0}},
+ {"rightleg","root",{-1.9f,12,0}},{"rightpants","rightleg",{0,0,0}},
+ {"jacket","body",{0,0,0}}
+}};
+inline bool stockParents(std::span<const adapter::Bone> target,hierarchy::Parents& out){
+ constexpr auto n=stockEdges.size();
+ if(target.size()!=n)return false;
+ std::array<hierarchy::Bone,n> registry{},bones{};
+ for(std::size_t i=0;i<n;++i){
+  auto const& e=stockEdges[i];
+  int p=-1;
+  if(!e.parent.empty()){
+   auto it=std::find_if(stockEdges.begin(),stockEdges.end(),[&](auto const& x){return x.name==e.parent;});
+   if(it==stockEdges.end())return false;
+   p=static_cast<int>(it-stockEdges.begin());
+  }
+  registry[i]={e.name,p};
+  auto const& b=target[i];bones[i]={b.name,b.parent};
+  auto edge=std::find_if(stockEdges.begin(),stockEdges.end(),[&](auto const& x){return x.name==b.name;});
+  if(edge==stockEdges.end())return false;
+  for(unsigned j=0;j<9;++j){
+   float expected=j<3?edge->translation[j]:(j<6?0.f:1.f);
+   if(!std::isfinite(b.rest[j])||std::abs(b.rest[j]-expected)>0.001f)return false;
+  }
+ }
+ return hierarchy::resolve(registry,bones,out);
+}
 inline bool restCompatible(std::span<const adapter::Bone> bones){
  if(bones.size()!=mapping.size())return false;
  for(auto const& b:bones){

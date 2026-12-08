@@ -2,6 +2,7 @@
 #include "ll/api/mod/NativeMod.h"
 #include "ll/api/mod/RegisterHelper.h"
 #include "ll/api/memory/Hook.h"
+#include "ll/api/memory/Symbol.h"
 #include "mc/client/player/LocalPlayer.h"
 #include "mc/legacy/ActorRuntimeID.h"
 #include "cache.hpp"
@@ -158,7 +159,13 @@ using BoneMap=std::unordered_map<::SkeletalHierarchyIndex,std::vector<::BoneOrie
 static bool resolveParents(::SkeletalHierarchyIndex key,std::vector<::BoneOrientation> const& bones,epic::hierarchy::Parents& out){
  auto n=bones.size();if(!n||n>epic::hierarchy::maxBones)return false;
  auto index=static_cast<int>(key);if(index<0)return false;
- auto const& all=::SkeletalHierarchy::_globalSkeletalHierarchies();
+ // The generated accessor is not exported in the pinned import library.
+ // Resolve the exact declared function optionally; never require its import.
+ using Registry=std::vector<std::unique_ptr<::SkeletalHierarchy>>;
+ using Accessor=Registry& (*)();
+ static auto accessor=reinterpret_cast<Accessor>(ll::memory::SymbolView{"?_globalSkeletalHierarchies@SkeletalHierarchy@@SAAEAV?$vector@V?$unique_ptr@VSkeletalHierarchy@@U?$default_delete@VSkeletalHierarchy@@@std@@@std@@V?$allocator@V?$unique_ptr@VSkeletalHierarchy@@U?$default_delete@VSkeletalHierarchy@@@std@@@std@@@2@@std@@XZ"}.resolve(true));
+ if(!accessor)return false;
+ auto const& all=accessor();
  if(static_cast<std::size_t>(index)>=all.size())return false;
  auto const& entry=all[static_cast<std::size_t>(index)];
  if(!entry||entry->mGlobalSkeletalHierarchyIndex!=key)return false;
@@ -173,6 +180,22 @@ static bool resolveParents(::SkeletalHierarchyIndex key,std::vector<::BoneOrient
   t[i]={(*b.mName).getString(),b.mParentBoneIndex};
  }
  return epic::hierarchy::resolve({r.data(),n},{t.data(),n},out);
+}
+// The stock local player can be resolved without the unavailable SDK
+// accessor. Exact rest translations and topology are required; do not
+// apply this fallback to mobs or non-stock geometry.
+static bool resolvePlayerParents(::SkeletalHierarchyIndex key,std::vector<::BoneOrientation> const& bones,epic::hierarchy::Parents& out){
+ if(resolveParents(key,bones,out))return true;
+ if(bones.size()!=epic::stockpreview::stockEdges.size())return false;
+ std::array<epic::adapter::Bone,epic::stockpreview::stockEdges.size()> input{};
+ auto hierarchy=static_cast<int>(key);
+ for(std::size_t i=0;i<bones.size();++i){
+  auto const& b=bones[i];auto ph=static_cast<int>(b.mParentSkeletalHierarchyIndex);
+  if(ph!=-1&&ph!=hierarchy)return false;
+  input[i].name=(*b.mName).getString();input[i].parent=b.mParentBoneIndex;
+  std::memcpy(input[i].rest.data(),std::addressof(*b.mDefaultTransform),sizeof(input[i].rest));
+ }
+ return epic::stockpreview::stockParents(input,out);
 }
 static void captureMob(::Actor const& actor,BoneMap const& dest){
  if(!mobCapture.load(std::memory_order_relaxed)||dest.empty())return;
@@ -249,7 +272,7 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
       for(auto& [key,bones]:dest){
        if(bones.size()!=(calibration?calibration->bones.size():epic::stockpreview::mapping.size()))continue;
        epic::hierarchy::Parents parents{},order{};
-       if(!resolveParents(key,bones,parents))continue;
+       if(!resolvePlayerParents(key,bones,parents))continue;
        std::array<epic::hierarchy::Bone,epic::hierarchy::maxBones> target{},profileBones{};
        for(std::size_t i=0;i<bones.size();++i)target[i]={(*bones[i].mName).getString(),parents[i]};
        auto candidate=calibration?std::optional<epic::adapter::Profile>{}:epic::stockpreview::make({target.data(),bones.size()},swordPoses->rig);
@@ -291,7 +314,7 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
    std::size_t reported=0;
    for(auto const& [hierarchy,bones]:dest){
      epic::hierarchy::Parents parents{};
-     bool resolved=resolveParents(hierarchy,bones,parents);
+     bool resolved=resolvePlayerParents(hierarchy,bones,parents);
      logger().info("Epic Fight: target hierarchy contains {} bones",bones.size());
      logger().info("EPIC_RIG_STATUS type=player hierarchy={} resolved={}",static_cast<int>(hierarchy),resolved);
      for(std::size_t i=0;i<bones.size();++i){

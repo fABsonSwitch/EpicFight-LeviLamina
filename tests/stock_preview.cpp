@@ -22,4 +22,18 @@ int main(){
  input[0].current[6]=0;assert(!stockpreview::restCompatible(input));
  b[0].parent=-2;assert(!stockpreview::make(b,r));b[0].parent=7;assert(!stockpreview::make(b,r));b[0].parent=6;
  b[1].name="custom";assert(!stockpreview::make(b,r));
+ // All live parent indices unresolved: recover only exact measured stock rig.
+ std::array<adapter::Bone,17> live{};
+ for(std::size_t i=0;i<17;++i){
+  auto const& e=stockpreview::stockEdges[16-i];live[i].name=e.name;live[i].parent=-2;
+  for(unsigned j=0;j<3;++j)live[i].rest[j]=e.translation[j];
+  live[i].rest[6]=live[i].rest[7]=live[i].rest[8]=1;
+ }
+ hierarchy::Parents recovered{};assert(stockpreview::stockParents(live,recovered));
+ for(std::size_t i=0;i<17;++i){
+  auto const& e=stockpreview::stockEdges[16-i];
+  assert(e.parent.empty()?recovered[i]==-1:live[static_cast<std::size_t>(recovered[i])].name==e.parent);
+ }
+ live[0].rest[0]+=1;assert(!stockpreview::stockParents(live,recovered));
+ live[0].rest[0]-=1;live[0].parent=-1;assert(!stockpreview::stockParents(live,recovered));
 }
