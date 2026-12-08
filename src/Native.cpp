@@ -100,7 +100,7 @@ LL_TYPE_INSTANCE_HOOK(PlayerTick,ll::memory::HookPriority::Normal,LocalPlayer,&L
    if(sleeping){std::lock_guard lock(previewMutex);previewClock.clear();renderMailbox.clear();return;}
    std::lock_guard lock(previewMutex);
    if(!enabled.load()||g!=generation.load()||!swordPoses||!previewClock.active()){renderMailbox.clear();return;}
-   auto frame=previewClock.tick({id,dim},swordPoses->catalog.select(getCarriedItem().getTypeName()),swordPoses->catalog);
+   auto frame=previewClock.tick({id,dim},swordPoses->catalog.select(getCarriedItem().getTypeName(),getOffhandSlot().getTypeName()),swordPoses->catalog);
    if(frame){
      if(!epic::rig::evaluate(swordPoses->rig,swordPoses->catalog.entries()[frame->clip].pose,frame->seconds,previewScratch)){previewClock.clear();renderMailbox.clear();return;}
      renderMailbox.publish({id,dim},g,*frame,{previewScratch.skin.data(),swordPoses->rig.joints.size()},std::chrono::steady_clock::now());
@@ -127,7 +127,20 @@ LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&
    if(previous==0)logger().info("Epic Fight: native accepted mainhand attack swing observed (diagnostic; vanilla handling unchanged)");
    std::lock_guard lock(previewMutex);
    if(enabled.load()&&swordPoses){
-    bool started=previewClock.swing({static_cast<std::uint64_t>(getRuntimeID().rawID),static_cast<int>(getDimensionId())},swordPoses->catalog.select(getCarriedItem().getTypeName()),swordPoses->catalog);
+    auto const main=getCarriedItem().getTypeName();
+    auto const off=getOffhandSlot().getTypeName();
+    auto const* sequence=swordPoses->catalog.select(main,off);
+    std::optional<unsigned> special;
+    using Event=epic::weaponpreview::Catalog::AttackEvent;
+    // Only grounded sprint or positive jumping observation; never infer
+    // an aerial attack merely from absence of ground contact.
+    if(sequence&&!isSwimming()&&!isGliding()&&!isInWater()){
+     if(!isOnGround()&&isJumping())
+      special=swordPoses->catalog.attack(sequence->family,sequence->style,Event::air);
+     else if(isOnGround()&&isSprinting())
+      special=swordPoses->catalog.attack(sequence->family,sequence->style,Event::dash);
+    }
+    bool started=previewClock.swing({static_cast<std::uint64_t>(getRuntimeID().rawID),static_cast<int>(getDimensionId())},sequence,swordPoses->catalog,special);
     // A vanilla swing rejected by the source recovery gate must not
     // interrupt an ongoing preview pose; clearing eligibility still cancels.
     if(started||!previewClock.active())renderMailbox.clear();
