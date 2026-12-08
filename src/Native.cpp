@@ -10,6 +10,8 @@
 #include "sword_sweep.hpp"
 #include "render_snapshot.hpp"
 #include "mc/world/item/ItemStack.h"
+#include "mc/world/gamemode/GameMode.h"
+#include "mc/world/actor/Actor.h"
 #include "mc/world/actor/ActorSwingSource.h"
 #include "mc/world/item/HandSlot.h"
 #include <Windows.h>
@@ -26,7 +28,7 @@ static std::atomic<bool> enabled{false};
 static std::atomic<unsigned> generation{0};
 // Diagnostic only: accepted swings are not synonymous with raw attack intent.
 // Keep no actor pointers across callbacks and do not send or suppress packets.
-static std::atomic<std::uint64_t> acceptedSwings{0};
+static std::atomic<std::uint64_t> acceptedSwings{0},acceptedTargetAttacks{0};
 struct SwordPoseAssets{
  epic::rig::Rig rig;
  std::array<epic::rig::BoundClip,3> clips;
@@ -102,8 +104,22 @@ LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&
  }catch(...){}
  return result;
 }
+// Exact signature in GameMode.h from pinned SDK run 47699805041.
+ // This observes targeted vanilla attack acceptance, not server-side damage.
+ // The target reference may cease to be valid during origin; do not access
+ // the actor afterward or retain its address. No attack or packet replacement.
+ LL_TYPE_INSTANCE_HOOK(TargetAttack,ll::memory::HookPriority::Normal,GameMode,&GameMode::$attack,bool,::Actor& target,::Vec3 const& hitPosition){
+  auto result=origin(target,hitPosition);
+  if(result&&enabled.load(std::memory_order_acquire)){
+   try{
+    if(acceptedTargetAttacks.fetch_add(1,std::memory_order_relaxed)==0)
+      logger().info("Epic Fight: native targeted attack accepted; not a confirmed damage event");
+   }catch(...){}
+  }
+  return result;
+ }
 class Mod{
- bool tickInstalled=false,swingInstalled=false;
+ bool tickInstalled=false,swingInstalled=false,attackInstalled=false;
  std::unique_ptr<epic::cache::IndexedLibrary> assets;
  void loadSwordPoses(std::filesystem::path const& file){
    try{
@@ -152,22 +168,25 @@ public:
  static Mod& instance(){static Mod m;return m;}
  bool load(){logger().info("EpicFight native SDK observer 0.0.2; gameplay integration not enabled");return true;}
  bool enable(){
-   if(tickInstalled&&swingInstalled)return true;
-   if(tickInstalled||swingInstalled){logger().warn("Epic Fight: partial hook state; disable before retrying");return false;}
+   if(tickInstalled&&swingInstalled&&attackInstalled)return true;
+   if(tickInstalled||swingInstalled||attackInstalled){logger().warn("Epic Fight: partial hook state; disable before retrying");return false;}
    try{
       if(!versionOK()){logger().warn("Unsupported runtime; no hooks installed");return true;}
       loadAssets();
       if(PlayerTick::hook(true)!=0){logger().error("LocalPlayer tick hook unavailable");clearAssets();return false;}
       tickInstalled=true;
       if(PlayerSwing::hook(true)!=0){logger().error("LocalPlayer swing hook unavailable; reverting observer");if(!disable())logger().error("Epic Fight: hook rollback incomplete");return false;}
-      swingInstalled=true;acceptedSwings.store(0);generation.fetch_add(1);enabled=true;return true;
+      swingInstalled=true;
+      if(TargetAttack::hook(true)!=0){logger().error("GameMode targeted attack hook unavailable; reverting observer");if(!disable())logger().error("Epic Fight: hook rollback incomplete");return false;}
+      attackInstalled=true;acceptedSwings.store(0);acceptedTargetAttacks.store(0);generation.fetch_add(1);enabled=true;return true;
    }catch(...){disable();return false;}
  }
  bool disable(){
    enabled=false;generation.fetch_add(1);bool ok=true;
+   if(attackInstalled){if(TargetAttack::unhook(true))attackInstalled=false;else ok=false;}
    if(swingInstalled){if(PlayerSwing::unhook(true))swingInstalled=false;else ok=false;}
    if(tickInstalled){if(PlayerTick::unhook(true))tickInstalled=false;else ok=false;}
-   clearAssets();acceptedSwings.store(0);return ok;
+   clearAssets();acceptedSwings.store(0);acceptedTargetAttacks.store(0);return ok;
  }
 };
 }

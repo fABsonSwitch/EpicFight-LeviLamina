@@ -85,6 +85,25 @@ jobs:
               Select-String -Path $header.FullName -Pattern $patterns[$header.Name] -Context 0,$context | Select-Object -First 25 | ForEach-Object { Write-Host $_.Line.Trim(); if ($context -gt 0) { $_.Context.PostContext | ForEach-Object { Write-Host $_.Trim() } } }
             }
           }
+          # Locate concrete pose implementations even when SDK class names differ.
+          # Limit public output to matching declarations and short continuations.
+          $poseSeen = @{}
+          foreach ($root in $roots) {
+            if (!(Test-Path $root)) { continue }
+            $headers = Get-ChildItem $root -Recurse -File -Filter '*.h' -ErrorAction SilentlyContinue | Where-Object {
+              $_.FullName -match '[\\/]levilamina[\\/]26\.60\.13[\\/].*[\\/]include[\\/]mc[\\/]' -and
+              $_.FullName -match 'animation|[\\/]renderer[\\/]actor[\\/]'
+            }
+            foreach ($header in $headers) {
+              $key = $header.FullName.Substring($header.FullName.IndexOf('include', [StringComparison]::OrdinalIgnoreCase))
+              if ($poseSeen.ContainsKey($key)) { continue }
+              $poseSeen[$key] = $true
+              $matches = @(Select-String -Path $header.FullName -Pattern '\$applyToPose|\bapplyToPose\s*\(|\bupdateBoneOrientations\s*\(|\bstruct\s+BoneOrientationTransform\b|\bclass\s+BoneOrientationTransform\b|\bupdateQueryableGeometryBoneOrientations\s*\(' -Context 0,6)
+              if ($matches.Count -eq 0) { continue }
+              Write-Host "POSE IMPLEMENTATION: $key"
+              $matches | Select-Object -First 8 | ForEach-Object { Write-Host $_.Line.Trim(); $_.Context.PostContext | ForEach-Object { Write-Host $_.Trim() } }
+            }
+          }
           if ($seen.Count -eq 0) { Write-Warning 'No installed SDK declarations found; native hook signatures remain unverified.' }
       - name: Inspect native SDK observer (not playable)
         shell: pwsh
