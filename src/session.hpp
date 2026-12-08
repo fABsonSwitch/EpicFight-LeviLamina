@@ -37,10 +37,12 @@ public:
         }
         return false;
     }
-    bool contact(combat::Tick now, Eligibility e){
-        if(!valid(e)){invalidate();return false;}
-        return battle_&&tick_&&now==*tick_&&fighter_.takeContact(now);
+    std::optional<combat::ContactWindow> sweepContact(combat::Tick now, Eligibility e){
+        if(!valid(e)){invalidate();return {};}
+        if(!battle_||!tick_||now!=*tick_)return {};
+        return fighter_.takeWindow(now);
     }
+    bool contact(combat::Tick now, Eligibility e){return sweepContact(now,e).has_value();}
     bool battle()const{return battle_;}
     unsigned stamina()const{return fighter_.energy();}
 private:

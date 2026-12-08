@@ -20,8 +20,11 @@ int main(){
  assert(!a.accept({1,11,2,Command::attack},0,e));
  assert(b.accept({1,12,2,Command::attack},0,e));
  assert(!a.accept({2,11,3,Command::leave},0,e));
- for(unsigned i=1;i<=4;++i){a.advance(i,e);b.advance(i,e);}
- assert(a.contact(4,e));assert(!a.contact(4,e));assert(b.contact(4,e));
+ a.advance(1,e);b.advance(1,e);
+ auto wa=a.sweepContact(1,e);auto wb=b.sweepContact(1,e);
+ assert(wa&&wb&&wa->clip==0&&wb->clip==0);assert(!a.contact(1,e));
+ a.advance(2,e);b.advance(2,e);assert(a.contact(2,e));assert(b.contact(2,e));
+ a.advance(4,e);b.advance(4,e);assert(!a.contact(4,e));assert(!b.contact(4,e));
  e.firearm=true;a.advance(5,e);assert(!a.battle());assert(!a.contact(5,e));
  e.firearm=false;a.advance(6,e);assert(a.accept({1,11,4,Command::enter},6,e));
  e.sleeping=true;a.advance(7,e);assert(!a.battle());assert(!a.accept({1,11,5,Command::attack},7,e));

@@ -1,46 +1,60 @@
 #pragma once
-#include <array>
+#include "sword_reference.hpp"
+#include <algorithm>
 #include <cstdint>
+#include <optional>
 namespace combat {
 using Tick = std::uint64_t;
 enum class Defense { hit, blocked, parried, dodged };
-struct Move { Tick contact; Tick recovery; Tick buffer; };
-// Provisional prototype timing; not validated against upstream.
-inline constexpr std::array moves{Move{4,13,5},Move{5,15,5},Move{7,19,6}};
+struct ContactWindow {
+    std::uint64_t action;
+    unsigned clip;
+    double from, to;
+};
+// Normalized 1x ground sword timing. Host must supply monotonically increasing
+// ticks; no client-supplied timing, hit or damage values. Guard, dodge and
+// stamina remain provisional, as do speed scaling and transition links.
 class Fighter {
 public:
     void enter() { active = true; }
-    void leave() { active = stance = queued = contacted = guard = dodgeActive = false; step = 0; }
-    // Resource and recovery clocks belong to the player, not the battle-mode toggle.
+    void leave() { active = stance = guard = dodgeActive = false; next = step = 0; lastAction.reset(); lastContact.reset(); }
     void advance(Tick now) {
-        if (stance && now >= started + moves[step].recovery) {
-            bool chain = queued && step + 1 < moves.size();
-            auto next = step + 1;
-            stance = queued = false;
-            if (chain) begin(now,next);
-        }
+        if (stance && elapsed(now) + 1e-9 >= epic::reference::sword[step].duration) stance = false;
+        if (lastAction && now >= *lastAction && now - *lastAction > 16) next = 0;
         if (now >= dodgeUntil) dodgeActive = false;
-        if (!guard && !stance && now >= dodgeUntil && now >= lastSpend + 12 && stamina < 20) ++stamina;
+        if (!guard && !locked(now) && now >= dodgeUntil && now >= lastSpend + 12 && stamina < 20) ++stamina;
     }
     bool attack(Tick now) {
-        if (!active || guard || now < dodgeUntil) return false;
-        if (!stance) { begin(now,0); return true; }
-        auto move = moves[step]; auto end = started + move.recovery;
-        if (queued || step + 1 == moves.size() || now < end - move.buffer || now >= end) return false;
-        queued = true; return true;
+        if (!active || guard || now < dodgeUntil || locked(now) || (lastAction && now < *lastAction)) return false;
+        if (lastAction && now - *lastAction > 16) next = 0;
+        step = next;
+        next = (next + 1) % static_cast<unsigned>(epic::reference::sword.size());
+        started = now; lastAction = now; lastContact.reset();
+        ++serial; if (!serial) ++serial;
+        stance = true;
+        return true;
     }
-    bool takeContact(Tick now) {
-        if (!stance || contacted || now != started + moves[step].contact) return false;
-        contacted = true; return true;
+    std::optional<ContactWindow> takeWindow(Tick now) {
+        if (!active || !stance || now <= started || (lastContact && now <= *lastContact)) return {};
+        auto const& phase = epic::reference::sword[step];
+        double to = std::min(elapsed(now),phase.contact);
+        double from = std::max(elapsed(now-1),phase.preDelay);
+        // Only the current host tick's interval. Never replay missed ticks,
+        // sample an empty boundary, or accept the same interval twice.
+        if (to-from <= 1e-9) return {};
+        lastContact = now;
+        return ContactWindow{serial,step,from,to};
     }
+    bool takeContact(Tick now) { return takeWindow(now).has_value(); }
     bool dodge(Tick now) {
-        if (!active || guard || stance || now < dodgeUntil || stamina < 4) return false;
-        stamina -= 4; lastSpend = now; dodgeUntil = now + 5; dodgeActive = true; return true;
+        if (!active || guard || locked(now) || now < dodgeUntil || stamina < 4) return false;
+        stamina -= 4; lastSpend = now; dodgeUntil = now + 5; dodgeActive = true;
+        stance = false; next = 0; lastAction = now; return true;
     }
     bool setGuard(Tick now,bool held) {
         if (!held) { guard = false; return true; }
-        if (!active || stance || now < dodgeUntil || stamina == 0) return false;
-        if (!guard) guardStarted = now;
+        if (!active || locked(now) || now < dodgeUntil || stamina == 0) return false;
+        if (!guard) { guardStarted = now; stance = false; next = 0; lastAction = now; }
         guard = true; return true;
     }
     Defense defend(Tick now,bool fromFront) {
@@ -49,14 +63,16 @@ public:
         if (!guard || !fromFront || stamina == 0) return Defense::hit;
         lastSpend = now; --stamina;
         if (stamina == 0) guard = false;
-        return now - guardStarted < 8 ? Defense::parried : Defense::blocked;
+        return now - guardStarted < epic::reference::parryTicks ? Defense::parried : Defense::blocked;
     }
     unsigned energy() const { return stamina; }
 private:
-    void begin(Tick now,std::size_t index) { step=index; started=now; stance=true; contacted=false; }
+    double elapsed(Tick now) const { return now >= started ? static_cast<double>(now-started)/20. : 0.; }
+    bool locked(Tick now) const { return stance && (now<started || elapsed(now)+1e-9<epic::reference::sword[step].recovery); }
     Tick started{},dodgeUntil{},lastSpend{},guardStarted{};
-    std::size_t step{};
-    unsigned stamina{20};
-    bool active{},stance{},queued{},contacted{},guard{},dodgeActive{};
+    std::optional<Tick> lastAction,lastContact;
+    std::uint64_t serial{};
+    unsigned step{},next{},stamina{20};
+    bool active{},stance{},guard{},dodgeActive{};
 };
 }
