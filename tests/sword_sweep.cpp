@@ -1,0 +1,30 @@
+#include "sword_sweep.hpp"
+#include <cassert>
+using namespace epic;
+bool near(double a,double b){return std::abs(a-b)<1e-6;}
+int main(){
+ rig::Rig r;r.name="synthetic";
+ rig::Joint root;root.name="Root";root.sourceId=0;
+ rig::Joint tool;tool.name="Tool_R";tool.sourceId=1;tool.parent=0;
+ r.joints={root,tool};rig::BoundClip clip;clip.tracks.resize(2);
+ clip.tracks[1]={{0,{}},{.1,{{2,0,0},{},{1,1,1}}}};
+ auto index=sweep::toolIndex(r);assert(index&&*index==1);
+ auto phase=reference::sword[0];rig::Sample scratch;sweep::Samples out;
+ auto world=[](float)->std::optional<pose::Matrix>{pose::Matrix m;m.m[3]=10;return m;};
+ assert(sweep::collect(r,clip,*index,phase,0,.1,1,0,world,scratch,out));
+ assert(out.count==3&&near(out.boxes[0].center.x,10)&&near(out.boxes[1].center.x,11)&&near(out.boxes[2].center.x,12));
+ assert(near(out.boxes[0].center.z,-.35));
+ collision::StrikeLedger ledger;
+ std::array<collision::Target,2> targets{{{1,{{11,0,-.35},{.01,.01,.01}}},{2,{{15,0,-.35},{.01,.01,.01}}}}};
+ unsigned hits=0;collision::strike(out.view(),targets,2,ledger,[&](auto id){assert(id==1);++hits;return true;});
+ assert(hits==1);collision::strike(out.view(),targets,2,ledger,[&](auto){++hits;return true;});assert(hits==1);
+ assert(sweep::collect(r,clip,*index,phase,.2,.3,1,0,world,scratch,out)&&out.count==0);
+ assert(sweep::collect(r,clip,*index,phase,.05,.2,2,0,world,scratch,out)&&out.count==6);
+ assert(near(out.boxes[0].center.x,11)&&near(out.boxes[5].center.x,12));
+ auto invalid=[](float t)->std::optional<pose::Matrix>{if(t>.01f)return {};return pose::Matrix{};};
+ assert(!sweep::collect(r,clip,*index,phase,0,.1,1,0,invalid,scratch,out)&&out.count==0);
+ assert(!sweep::collect(r,clip,0,phase,0,.1,1,0,world,scratch,out)&&out.count==0);
+ pose::Matrix scaled;scaled.m[0]=2;scaled.m[10]=3;
+ auto b=sweep::box(scaled);assert(b&&near(b->half.x,.8)&&near(b->half.z,2.1)&&near(b->center.z,-1.05));
+ scaled.m[1]=.5;assert(!sweep::box(scaled));
+}
