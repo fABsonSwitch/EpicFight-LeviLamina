@@ -36,4 +36,30 @@ int main(){
  }
  live[0].rest[0]+=1;assert(!stockpreview::stockParents(live,recovered));
  live[0].rest[0]-=1;live[0].parent=-1;assert(!stockpreview::stockParents(live,recovered));
+
+ // A resource pack may add facial, cloth or accessory joints without
+ // changing the calibrated combat skeleton. Their rotation must survive.
+ live[0].parent=-2;assert(stockpreview::stockParents(live,recovered));
+ std::array<adapter::Bone,20> extended{};
+ for(std::size_t i=0;i<17;++i){extended[i]=live[i];extended[i].parent=recovered[i];extended[i].current=extended[i].rest;}
+ auto index=[&](std::string_view name){for(int i=0;i<17;++i)if(extended[i].name==name)return i;return -1;};
+ extended[17]={"facial_blink",index("head"),{0,0,0,12,0,0,1,1,1},{0,0,0,0,0,0,1,1,1}};
+ extended[18]={"cosmetic_tail",index("body"),{0,0,0,0,32,0,1,1,1},{0,0,0,0,0,0,1,1,1}};
+ extended[19]={"extra_cloth",18,{0,0,0,0,0,20,.8f,1,1},{0,0,0,0,0,0,1,1,1}};
+ auto pack=stockpreview::makeCompatible(extended,r);assert(pack&&pack->bones.size()==20);
+ std::array<adapter::Bone,20> ordered{};
+ for(std::size_t i=0;i<20;++i){
+  auto const& e=pack->bones[i];auto j=std::find_if(extended.begin(),extended.end(),[&](auto const& v){return v.name==e.name;});
+  assert(j!=extended.end());ordered[i]=*j;ordered[i].parent=e.parent;
+ }
+ assert(stockpreview::compatibleRest(*pack,ordered));
+ assert(adapter::evaluate(*pack,ordered,skin,out));
+ for(std::size_t i=0;i<20;++i){
+  if(pack->bones[i].source<0)assert(!out.write[i]);else assert(out.write[i]);
+ }
+ auto saved=extended[17];extended[17].parent=-2;assert(!stockpreview::makeCompatible(extended,r));
+ extended[17]=saved;extended[17].parent=19;extended[19].parent=17;assert(!stockpreview::makeCompatible(extended,r));
+ extended[17]=saved;extended[19].parent=18;
+ auto right=index("rightarm");extended[right].parent=17;assert(!stockpreview::makeCompatible(extended,r));
+ extended[right].parent=index("body");extended[right].rest[0]+=.5f;assert(!stockpreview::makeCompatible(extended,r));
 }
