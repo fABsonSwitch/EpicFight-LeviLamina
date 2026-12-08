@@ -138,8 +138,10 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
  origin(context,params,dest,weight);
  if(!enabled.load(std::memory_order_acquire)||renderObserved.load(std::memory_order_relaxed))return;
  try{
-   // TypedStorage uses operator* to access its contained value.
-   auto* actor=*params.mActor;
+   // TypedStorage aliases scalar/pointer types directly; only class storage
+   // uses operator*. Check the raw actor pointer before dereferencing.
+   static_assert(std::is_same_v<decltype(params.mActor),::Actor*>);
+   auto* actor=params.mActor;
    if(!actor||!actor->hasRuntimeID()||!actor->isAlive()||!std::isfinite(weight)||weight<=0)return;
    epic::preview::Identity id{static_cast<std::uint64_t>(actor->getRuntimeID().rawID),static_cast<int>(actor->getDimensionId())};
    static thread_local epic::render::Frame frame;
@@ -156,11 +158,12 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
        // Report raw float slots rather than assuming their semantic ordering.
        // Read object representations only; no target bone mutation.
        static_assert(sizeof(::BoneOrientationTransform)==9*sizeof(float));
+       static_assert(std::is_same_v<decltype(bone.mParentBoneIndex),int>);
        std::array<float,9> current{},rest{};
        std::memcpy(current.data(),std::addressof(*bone.mTransform),sizeof(current));
        std::memcpy(rest.data(),std::addressof(*bone.mDefaultTransform),sizeof(rest));
        logger().info("Epic Fight: target bone {} parent={} rawCurrent=[{},{},{};{},{},{};{},{},{}] rawRest=[{},{},{};{},{},{};{},{},{}]",
-         (*bone.mName).getString(),*bone.mParentBoneIndex,
+         (*bone.mName).getString(),bone.mParentBoneIndex,
          current[0],current[1],current[2],current[3],current[4],current[5],current[6],current[7],current[8],
          rest[0],rest[1],rest[2],rest[3],rest[4],rest[5],rest[6],rest[7],rest[8]);
      }

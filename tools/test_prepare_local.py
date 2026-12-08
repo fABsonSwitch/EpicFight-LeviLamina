@@ -10,14 +10,14 @@ def fake_convert(jar,out):
         (out/name).write_bytes(b'synthetic fixture only')
 
 with tempfile.TemporaryDirectory() as tmp:
-    root=pathlib.Path(tmp)
+    root=pathlib.Path(tmp).resolve()
     mod=root/'ci'
     mod.mkdir()
     (mod/'manifest.json').write_text(json.dumps({'name':'EpicFightLeviLamina','type':'native','entry':'EpicFightLeviLamina.dll'}))
     (mod/'EpicFightLeviLamina.dll').write_bytes(b'not a real dll')
     out=root/'prepared'
     with patch.object(package.convert,'convert',fake_convert):
-        assert package.prepare(root/'reference.jar',mod,out)==out
+        assert package.prepare(root/'reference.jar',mod,out).samefile(out)
         assert sorted(p.name for p in (out/'resources').iterdir())==['animations.efac','armatures.efrg','upstream-notices.json']
         assert not (mod/'resources').exists()
         assert 'Not a playable' in (out/'STATUS.txt').read_text()
