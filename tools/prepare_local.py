@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare an explicitly non-playable diagnostic mod using a local reference JAR."""
+"""Prepare a local diagnostic or experimental combat candidate from an authorized reference JAR."""
 import argparse
 import json
 import pathlib
@@ -24,7 +24,7 @@ def validate_mod(mod):
         raise ValueError('artifact must not contain symlinks')
     return mod
 
-def prepare(jar,mod,out):
+def prepare(jar,mod,out,*,experimental_host_sword=False):
     mod=validate_mod(mod)
     out=out.resolve()
     if out.exists() or out.is_relative_to(mod) or mod.is_relative_to(out):
@@ -40,12 +40,22 @@ def prepare(jar,mod,out):
         resources.mkdir()
         for name in ('animations.efac','armatures.efrg','upstream-notices.json'):
             shutil.copy2(converted/name,resources/name)
-        (resources/'mob-calibration.flag').write_text('Read-only mob calibration enabled for this test kit.\n',encoding='utf-8')
-        (staged/'STATUS.txt').write_text(
-            'LOCAL DIAGNOSTIC ONLY. Not a playable Epic Fight release.\n'
-            'Original source animation caches generated locally. Do not redistribute outside permission scope.\n'
-            'Expected: original pose sampling and read-only native diagnostics. Vanilla gameplay unchanged.\n',
-            encoding='utf-8')
+        if experimental_host_sword:
+            (resources/'experimental-host-sword.flag').write_text('Explicitly opted into experimental native host sword testing.\n',encoding='utf-8')
+            status=(
+                'EXPERIMENTAL COMBAT CANDIDATE. Live gameplay unverified.\n'
+                'Disposable test worlds only. Not full Epic Fight parity.\n'
+                'Expected scope: three sword clips and targeted grounded sword contact.\n'
+                'Remove resources/experimental-host-sword.flag and restart to restore vanilla damage.\n'
+                'The native DLL must be from a successful host-combat build; this script cannot verify hook support.\n'
+                'Locally generated original assets: do not redistribute outside permission scope.\n')
+        else:
+            (resources/'mob-calibration.flag').write_text('Read-only mob calibration enabled for this test kit.\n',encoding='utf-8')
+            status=(
+                'LOCAL DIAGNOSTIC ONLY. Not a playable Epic Fight release.\n'
+                'Original source animation caches generated locally. Do not redistribute outside permission scope.\n'
+                'Expected: original pose sampling and native diagnostics. Vanilla damage unchanged.\n')
+        (staged/'STATUS.txt').write_text(status,encoding='utf-8')
         if out.exists():
             raise FileExistsError(out)
         staged.rename(out)
@@ -56,5 +66,6 @@ if __name__=='__main__':
     p.add_argument('jar',type=pathlib.Path)
     p.add_argument('native_artifact',type=pathlib.Path)
     p.add_argument('output',type=pathlib.Path)
+    p.add_argument('--experimental-host-sword',action='store_true',help='Opt into experimental targeted sword damage; disposable worlds only')
     args=p.parse_args()
-    print(prepare(args.jar,args.native_artifact,args.output))
+    print(prepare(args.jar,args.native_artifact,args.output,experimental_host_sword=args.experimental_host_sword))
