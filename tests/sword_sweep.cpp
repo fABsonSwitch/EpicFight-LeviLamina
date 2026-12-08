@@ -26,5 +26,11 @@ int main(){
  assert(!sweep::collect(r,clip,0,phase,0,.1,1,0,world,scratch,out)&&out.count==0);
  pose::Matrix scaled;scaled.m[0]=2;scaled.m[10]=3;
  auto b=sweep::box(scaled);assert(b&&near(b->half.x,.8)&&near(b->half.z,2.1)&&near(b->center.z,-1.05));
- scaled.m[1]=.5;assert(!sweep::box(scaled));
+ scaled.m[1]=.5;assert(!sweep::box(scaled));assert(!sweep::box(scaled,true));
+ pose::Matrix drift;drift.m[1]=.000685;
+ assert(!sweep::box(drift));
+ auto corrected=sweep::box(drift,true);assert(corrected&&collision::valid(*corrected));
+ drift.m[0]=-1;corrected=sweep::box(drift,true);
+ assert(corrected&&collision::valid(*corrected)&&collision::dot(collision::cross(corrected->axis[0],corrected->axis[1]),corrected->axis[2])<0);
+ drift.m[1]=.02;assert(!sweep::box(drift,true));
 }
