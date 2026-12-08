@@ -72,14 +72,17 @@ class Clock {
 public:
  bool active()const{return sequence_!=nullptr;}
  void clear(){id_={};sequence_=nullptr;current_=next_=age_=0;}
- bool swing(preview::Identity id,Sequence const* seq,Catalog const& cat){
+ bool swing(preview::Identity id,Sequence const* seq,Catalog const& cat,std::optional<unsigned> special={}){
   if(!id.actor||!seq||!seq->count||seq->count>seq->ids.size()){clear();return false;}
   if(id!=id_||seq!=sequence_)clear();
   auto const& entries=cat.entries();
   for(unsigned i=0;i<seq->count;++i)if(seq->ids[i]>=entries.size()){clear();return false;}
+  if(special&&(*special>=entries.size()||entries[*special].duration<=0)){clear();return false;}
   if(active()&&age_>timeout(entries[current_]))clear();
   if(active()&&static_cast<double>(age_)/20.+1e-6<entries[current_].recovery)return false;
-  id_=id;sequence_=seq;current_=seq->ids[next_];next_=(next_+1)%seq->count;age_=0;return true;
+  id_=id;sequence_=seq;
+  if(special){current_=*special;next_=0;}else{current_=seq->ids[next_];next_=(next_+1)%seq->count;}
+  age_=0;return true;
  }
  std::optional<preview::Frame> tick(preview::Identity id,Sequence const* seq,Catalog const& cat){
   if(!active()||!id.actor||id!=id_||seq!=sequence_){clear();return {};}
