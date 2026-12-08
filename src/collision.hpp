@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <optional>
 namespace epic::collision {
 struct Vec {
  double x{},y{},z{};
@@ -28,6 +29,24 @@ inline bool valid(OBB a){
  if(!finite(a.center)||!validHalf(a.half))return false;
  for(auto v:a.axis)if(!finite(v)||std::abs(dot(v,v)-1)>1e-5)return false;
  return std::abs(dot(a.axis[0],a.axis[1]))<1e-5&&std::abs(dot(a.axis[0],a.axis[2]))<1e-5&&std::abs(dot(a.axis[1],a.axis[2]))<1e-5;
+}
+// Source animation products contain small nonorthogonality from rounded
+// exporter matrices and accumulated nonuniform scales. Only accept a
+// near-orthogonal normalized frame, not arbitrary shear. Preserve handedness
+// (including a reflected source-to-target basis). Never use for raw target
+// geometry or generic collision validation.
+inline constexpr double sourceAxisDriftLimit=.002;
+inline std::optional<std::array<Vec,3>> repairSourceAxes(std::array<Vec,3> a){
+ for(auto v:a)if(!finite(v)||std::abs(dot(v,v)-1)>1e-5)return {};
+ for(unsigned i=0;i<3;++i)for(unsigned j=i+1;j<3;++j)
+  if(std::abs(dot(a[i],a[j]))>sourceAxisDriftLimit)return {};
+ auto det=dot(cross(a[0],a[1]),a[2]);
+ if(!std::isfinite(det)||std::abs(std::abs(det)-1)>1e-5)return {};
+ auto x=a[0];auto y=a[1]-x*dot(x,a[1]);
+ auto len=std::sqrt(dot(y,y));if(!std::isfinite(len)||len<1e-8)return {};
+ y=y*(1/len);auto z=cross(x,y)*(det<0?-1.:1.);
+ if(!valid({{}, {1,1,1},{x,y,z}}))return {};
+ return std::array<Vec,3>{x,y,z};
 }
 // Full separating-axis test: 3 world axes, 3 weapon axes, 9 cross products.
 // Geometrical primitive, not a claim of exact Java collision predicate parity.
