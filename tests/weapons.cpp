@@ -42,7 +42,7 @@ int main(){
  for(unsigned i=0;i<8;++i){auto f=clock.tick(id,sword,cat);assert(f&&f->clip==0);}
  assert(clock.swing(id,sword,cat));assert(clock.tick(id,sword,cat)->clip==1);
  assert(!clock.tick(id,axe,cat));assert(clock.swing(id,axe,cat));
- auto f=clock.tick(id,axe,cat);assert(f&&f->clip==3&&f->duration==.8);
+ auto f=clock.tick(id,axe,cat);assert(f&&f->clip==3&&std::abs(f->duration-.8)<1e-6);
  assert(!clock.swing(id,axe,cat));
  for(unsigned i=1;i<16;++i)assert(clock.tick(id,axe,cat));
  assert(clock.swing(id,axe,cat));assert(clock.tick(id,axe,cat)->clip==4);
