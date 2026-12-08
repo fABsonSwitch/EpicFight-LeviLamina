@@ -19,6 +19,16 @@ int main(){
  adapter::Result out;assert(adapter::evaluate(*p,input,skin,out));
  bool moved=false;for(std::size_t i=0;i<17;++i)if(names[i].name=="rightarm"){assert(out.write[i]);moved=std::abs(out.rotation[i][0])>1;}
  assert(moved);
+ // Regression: actual source sword weapon socket drift exceeded 1e-5
+ // on every sampled pose. Synthetic near-rigid matrix models that failure.
+ auto tool=std::find_if(r.joints.begin(),r.joints.end(),[](auto const& j){return j.name=="Tool_R";});
+ assert(tool!=r.joints.end());
+ auto& toolSkin=skin[tool->sourceId];toolSkin.m[1]=.000685;
+ assert(!retarget::rotation(toolSkin));
+ assert(adapter::evaluate(*p,input,skin,out));
+ toolSkin.m[1]=.02;assert(!adapter::evaluate(*p,input,skin,out));
+ toolSkin=pose::Matrix{};
+
  input[0].current[6]=0;assert(!stockpreview::restCompatible(input));
  b[0].parent=-2;assert(!stockpreview::make(b,r));b[0].parent=7;assert(!stockpreview::make(b,r));b[0].parent=6;
  b[1].name="custom";assert(!stockpreview::make(b,r));
