@@ -172,4 +172,44 @@ inline bool compatibleRest(adapter::Profile const& p,std::span<const adapter::Bo
  return true;
 }
 
+// Single-entry per-render-thread profile cache. Own names and rest data;
+// never retain actor/model pointers or string_views into engine storage.
+// Revalidate exact topology and bind transforms on every hit.
+class ProfileCache{
+ struct BoneKey{std::string name;int parent{};std::array<float,9> rest{};};
+ std::vector<BoneKey> keys_;
+ std::optional<adapter::Profile> profile_;
+ hierarchy::Parents order_{};
+ unsigned generation_{};
+public:
+ void clear(){keys_.clear();profile_.reset();generation_=0;}
+ adapter::Profile const* get(std::span<const adapter::Bone> target,rig::Rig const& source,unsigned generation,hierarchy::Parents& order){
+  if(!generation||target.empty()||target.size()>hierarchy::maxBones){clear();return nullptr;}
+  bool same=generation==generation_&&keys_.size()==target.size();
+  if(same)for(std::size_t i=0;i<target.size();++i){
+   auto const& b=target[i];auto const& k=keys_[i];
+   if(b.name!=k.name||b.parent!=k.parent||b.rest!=k.rest){same=false;break;}
+  }
+  if(!same){
+   clear();
+   auto candidate=makeCompatible(target,source);
+   if(!candidate)return nullptr;
+   std::array<hierarchy::Bone,hierarchy::maxBones> actual{},mapped{};
+   for(std::size_t i=0;i<target.size();++i){actual[i]={target[i].name,target[i].parent};mapped[i]={candidate->bones[i].name,candidate->bones[i].parent};}
+   if(!hierarchy::order({actual.data(),target.size()},{mapped.data(),target.size()},order_))return nullptr;
+   keys_.reserve(target.size());
+   for(auto const& b:target)keys_.push_back({std::string(b.name),b.parent,b.rest});
+   profile_=std::move(candidate);generation_=generation;
+  }
+  if(!profile_)return nullptr;
+  // Current pose is intentionally not cached, including dynamic scale.
+  for(std::size_t i=0;i<target.size();++i){
+   auto const& b=target[static_cast<std::size_t>(order_[i])];
+   for(float v:b.current)if(!std::isfinite(v))return nullptr;
+   if(profile_->bones[i].source>=0)for(unsigned j=6;j<9;++j)if(std::abs(b.current[j]-1)>.001f)return nullptr;
+  }
+  order=order_;return &*profile_;
+ }
+};
+
 }
