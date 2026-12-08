@@ -1,21 +1,14 @@
 # EpicFight-LeviLamina
 Native Windows x64 Minecraft Bedrock 1.26.60.5 port development, referencing Epic Fight 20.15.2.
-## Development 0.0.2
-Standalone prototype + host session validation model + animation/input/camera ownership policy + native SDK observer. Native target pins LeviLamina 26.60.13, LLVM major 22; xmake and transitive buildscript are not yet fully locked. Native observer does not alter gameplay, play animations, send packets, apply damage or change camera. No playable release yet.
+## Experimental sword combat candidate
+The Windows client target pins LeviLamina 26.60.13 and LLVM major 22. Original biped animation clips are bound locally and the native renderer attempts combat-only playback on compatible rigs. The optional host-side targeted sword path defers a normal sword attack until a swept original collider intersects the selected living non-player target, then replays native damage once. Actual Minecraft playback, damage and multiplayer are not verified; this is not a full Epic Fight release. See [test kit quickstart](docs/sword-combat-quickstart.md).
 ## Assets
 Run python tools/convert.py reference/epic-fight-20.15.2-mc1.20.1-forge.jar generated
 with the permission-covered original. EFAC is a lossless source-space intermediate, not a Bedrock animation resource. No original assets in this commit. Preserve upstream notices. Do not distribute assets outside permission scope. Upstream: Epic Fight by Antikythera Studios and contributors, https://github.com/Antikythera-Studios/epicfight/tree/5c7f6e796a9ee239ffc59b812e15368a1038c34c.
 ## Tests
-CMake / CTest builds core and ownership/session models. GitHub Windows builds the native observer separately. Neither proves in-game behaviour. Combat timing values in combat.hpp remain provisional. See docs/milestones.md.
+CMake / CTest builds core and ownership/session models. GitHub Windows builds the native combat candidate separately. Neither proves in-game behaviour. Combat timing values in combat.hpp remain provisional. See docs/milestones.md.
 
-## Local diagnostic preparation (not playable)
-Download and extract the successful CI native observer artifact into a clean directory containing manifest.json and its DLL. With Python 3.10+ and your authorized original JAR, run from the repository:
-
-```powershell
-python tools/prepare_local.py "C:\path\epic-fight-20.15.2-mc1.20.1-forge.jar" "C:\path\extracted-observer" "local-test\EpicFightLeviLamina"
-```
-
-The script verifies the reference SHA via the converter, creates a new local folder with the native artifact, both required caches and upstream notices, and refuses to overwrite an existing folder. Do not upload the local-test folder or generated caches. Only use a disposable test world and the pinned runtime. When a sword attack reaches the observer, the log should report source pose and controller callbacks and target bone data if the hooks actually fire. No visible Epic Fight animations, custom damage or multiplayer functionality is provided by the diagnostic package. Live results are not yet verified.
-
-### Experimental rotation preview (off by default)
-An optional local resources/preview-calibration.txt enables rotation writes ONLY for an exact, uniquely matched target hierarchy during a local sword preview. Format: EFRP1 followed by rotation slot (0-2), degrees or radians, nine row-major orthogonal basis values, target bone count, then one whitespace-separated row per target bone in engine order: targetName parentIndex sourceJointName (or - for untouched). The adapter assumes Rz*Ry*Rx Euler convention; verify the actual runtime order, axes, units and hierarchy before creating a profile. No default profile is provided because the engine conventions and live bone data are not yet verified. Remove the file and restart to disable. Test only in disposable worlds; this remains an experimental animation-only path, not gameplay parity.
+## Local testing preparation
+Use the successful experimental sword combat test kit from GitHub Actions and follow the [quickstart](docs/sword-combat-quickstart.md). The local preparation script verifies the reference JAR, installs both generated caches and notices, and refuses to overwrite an existing output directory. Pass `--experimental-host-sword` only for disposable-world combat testing; without it damage remains vanilla. Remove `resources/experimental-host-sword.flag` and restart to revert to vanilla damage. Never redistribute generated caches outside permission scope.
+ 
+Automatic rotation preview requires a validated stock-core skeleton and a unique matching hierarchy. Optional custom calibration profiles remain available for known alternate rigs. Actions & Stuff and Smooth Moves retain noncombat animation ownership, subject to live compatibility verification. See [development notes](docs/bedrock-test.md) for limitations and diagnostic details.
