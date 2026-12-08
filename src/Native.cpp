@@ -135,10 +135,14 @@ LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&
     // Only grounded sprint or positive jumping observation; never infer
     // an aerial attack merely from absence of ground contact.
     if(sequence&&!isSwimming()&&!isGliding()&&!isInWater()){
-     if(!isOnGround()&&isJumping())
-      special=swordPoses->catalog.attack(sequence->family,sequence->style,Event::air);
-     else if(isOnGround()&&isSprinting())
-      special=swordPoses->catalog.attack(sequence->family,sequence->style,Event::dash);
+     std::optional<Event> event;
+     auto grounded=isOnGround();
+     if(!grounded&&isJumping())event=Event::air;
+     else if(grounded&&isSprinting())event=Event::dash;
+     if(event){
+      special=swordPoses->catalog.attack(sequence->family,sequence->style,*event);
+      if(!special){previewClock.clear();renderMailbox.clear();return result;}
+     }
     }
     bool started=previewClock.swing({static_cast<std::uint64_t>(getRuntimeID().rawID),static_cast<int>(getDimensionId())},sequence,swordPoses->catalog,special);
     // A vanilla swing rejected by the source recovery gate must not
