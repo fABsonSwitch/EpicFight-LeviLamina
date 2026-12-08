@@ -558,6 +558,41 @@ class Mod{
  bool tickInstalled=false,swingInstalled=false,attackInstalled=false,poseInstalled=false,skeletalInstalled=false,hostAttackInstalled=false,hostTickInstalled=false;
  bool requestHostSword=false;
  std::unique_ptr<epic::cache::IndexedLibrary> assets;
+ // Reproduce the measured 17-bone stock profile and run all three original
+ // clips through the actual native adapter before accepting combat assets.
+ // No asset redistribution and no engine writes during this preflight.
+ static bool preflightSword(SwordPoseAssets const& a){
+  constexpr auto n=epic::stockpreview::stockEdges.size();
+  std::array<epic::adapter::Bone,n> input{},ordered{};
+  epic::hierarchy::Parents parents{},order{};
+  for(std::size_t i=0;i<n;++i){
+   auto const& e=epic::stockpreview::stockEdges[i];auto& b=input[i];b.name=e.name;b.parent=-2;
+   for(unsigned j=0;j<3;++j)b.rest[j]=e.translation[j];
+   b.rest[6]=b.rest[7]=b.rest[8]=1;b.current=b.rest;
+  }
+  if(!epic::stockpreview::stockParents(input,parents))return false;
+  std::array<epic::hierarchy::Bone,n> actual{},mapped{};
+  for(std::size_t i=0;i<n;++i){input[i].parent=parents[i];actual[i]={input[i].name,parents[i]};}
+  auto p=epic::stockpreview::makeCompatible(input,a.rig);if(!p)return false;
+  for(std::size_t i=0;i<n;++i)mapped[i]={p->bones[i].name,p->bones[i].parent};
+  if(!epic::hierarchy::order(actual,mapped,order))return false;
+  for(std::size_t i=0;i<n;++i){ordered[i]=input[static_cast<std::size_t>(order[i])];ordered[i].parent=p->bones[i].parent;}
+  epic::rig::Sample scratch;epic::adapter::Result result;epic::sweep::Samples boxes;
+  auto identity=[](float)->std::optional<epic::pose::Matrix>{return epic::pose::Matrix{};};
+  bool all=true;
+  for(unsigned i=0;i<epic::reference::sword.size();++i){
+   auto const& phase=epic::reference::sword[i];auto const& clip=a.catalog.entries()[i].pose;
+   unsigned accepted=0;
+   for(unsigned j=0;j<=60;++j){
+    auto t=static_cast<float>(phase.duration*j/60.);
+    if(epic::rig::evaluate(a.rig,clip,t,scratch)&&epic::adapter::evaluate(*p,ordered,{scratch.skin.data(),a.rig.joints.size()},result))++accepted;
+   }
+   bool swept=epic::sweep::collect(a.rig,clip,a.toolIndex,phase,phase.preDelay,phase.contact,1,0,identity,scratch,boxes)&&boxes.count>0;
+   logger().info("EPIC_SWORD_PREFLIGHT clip={} mappedSamples={}/61 sweep={}",i,accepted,swept);
+   all=all&&accepted==61&&swept;
+  }
+  return all;
+ }
  void loadSwordPoses(std::filesystem::path const& file){
    try{
      if(!std::filesystem::exists(file)){logger().info("Epic Fight: no local armature cache; pose binding unavailable");return;}
@@ -593,9 +628,14 @@ class Mod{
         logger().warn("Epic Fight: opt-in experimental local rotation preview enabled");
        }catch(std::exception const& e){logger().warn("Epic Fight: calibration rejected: {}",e.what());}
      }
+     bool passed=preflightSword(*candidate);
+     bool disabled=std::filesystem::exists(file.parent_path()/L"disable-sword-preview.flag");
+     if(disabled)profile.reset();
+     bool automatic=!disabled&&!profile.has_value();
      worldProbe=std::filesystem::exists(file.parent_path()/L"world-hitbox-probe.flag");
-     requestHostSword=std::filesystem::exists(file.parent_path()/L"experimental-host-sword.flag");
-     bool automatic=!std::filesystem::exists(profilePath)&&!std::filesystem::exists(file.parent_path()/L"disable-sword-preview.flag");
+     requestHostSword=passed&&!disabled&&std::filesystem::exists(file.parent_path()/L"experimental-host-sword.flag");
+     logger().info("EPIC_COMBAT_MODE preflight={} automatic={} calibration={} disabled={} hostRequested={}",passed,automatic,profile.has_value(),disabled,requestHostSword);
+     if(!passed)logger().warn("Epic Fight: original sword preflight incomplete; host damage replacement disabled");
      {std::lock_guard lock(previewMutex);calibration=std::move(profile);autoPreview=automatic;writtenClips.fill(false);swordPoses=std::move(candidate);previewClock.clear();renderMailbox.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}
      logger().info("Epic Fight: original biped clips bound; experimental automatic stock-rig basic attack rendering available unless disabled");
    }catch(std::exception const& e){logger().warn("Epic Fight: local armature cache rejected: {}",e.what());}
@@ -626,7 +666,7 @@ class Mod{
  }
 public:
  static Mod& instance(){static Mod m;return m;}
- bool load(){logger().info("EpicFight experimental weapon animation preview 0.0.2; vanilla damage and multiplayer unchanged");return true;}
+ bool load(){logger().info("EpicFight experimental sword combat: source-axis repair and original-clip preflight; gameplay unverified");return true;}
  bool enable(){
    if(tickInstalled&&swingInstalled&&attackInstalled&&poseInstalled)return true;
    if(tickInstalled||swingInstalled||attackInstalled||poseInstalled||skeletalInstalled||hostAttackInstalled||hostTickInstalled){logger().warn("Epic Fight: partial hook state; disable before retrying");return false;}
