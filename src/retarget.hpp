@@ -10,13 +10,18 @@ using pose::Vec;
 // supply a verified source-to-target basis and actual target bind pose.
 // This transfers rotations only; translation, root motion and scale parity
 // are separate work. No guess based on bone names or resource pack geometry.
-inline std::optional<Matrix> rotation(Matrix const& input,bool allowReflection=false){
+inline std::optional<Matrix> rotation(Matrix const& input,bool allowReflection=false,bool repairSource=false){
  if(!source::affine(input))return {};
  Matrix r;std::array<Vec,3> columns{};
  for(unsigned i=0;i<3;++i){
   Vec v{input.m[i],input.m[4+i],input.m[8+i]};
   auto len=std::sqrt(collision::dot(v,v));if(!std::isfinite(len)||len<1e-8)return {};
   v=v*(1/len);columns[i]=v;r.m[i]=v.x;r.m[4+i]=v.y;r.m[8+i]=v.z;
+ }
+ if(repairSource){
+  auto fixed=collision::repairSourceAxes(columns);if(!fixed)return {};
+  columns=*fixed;
+  for(unsigned i=0;i<3;++i){auto v=columns[i];r.m[i]=v.x;r.m[4+i]=v.y;r.m[8+i]=v.z;}
  }
  for(unsigned i=0;i<3;++i)for(unsigned j=i+1;j<3;++j)
   if(std::abs(collision::dot(columns[i],columns[j]))>1e-5)return {};
@@ -58,7 +63,7 @@ inline bool evaluate(std::span<const BoneMapping> map,std::span<const Matrix> st
   candidate.local[i]=stock[i];
   if(ownership.pose==Owner::epic&&(ownership.bones&m.channel)&&m.sourceId>=0){
    if(static_cast<std::size_t>(m.sourceId)>=sourceSkin.size())return false;
-   auto src=rotation(sourceSkin[static_cast<std::size_t>(m.sourceId)]);
+   auto src=rotation(sourceSkin[static_cast<std::size_t>(m.sourceId)],false,true);
    auto rest=rotation(m.targetRestGlobal);
    auto original=rotation(stock[i]);
    if(!src||!rest||!original)return false;
