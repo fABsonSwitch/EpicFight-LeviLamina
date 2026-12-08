@@ -204,6 +204,18 @@ static bool resolveParents(::SkeletalHierarchyIndex key,std::vector<::BoneOrient
 // apply this fallback to mobs or non-stock geometry.
 static bool resolvePlayerParents(::SkeletalHierarchyIndex key,std::vector<::BoneOrientation> const& bones,epic::hierarchy::Parents& out){
  if(resolveParents(key,bones,out))return true;
+ // Already resolved engine parent indices can be used without the registry.
+ // Never reinterpret -2 as a root or infer unknown resource-pack topology.
+ if(!bones.empty()&&bones.size()<=epic::hierarchy::maxBones){
+  std::array<epic::hierarchy::Bone,epic::hierarchy::maxBones> actual{};
+  bool valid=true;auto hierarchy=static_cast<int>(key);
+  for(std::size_t i=0;i<bones.size();++i){
+   auto const& b=bones[i];auto ph=static_cast<int>(b.mParentSkeletalHierarchyIndex);
+   if((ph!=-1&&ph!=hierarchy)||b.mParentBoneIndex< -1){valid=false;break;}
+   actual[i]={(*b.mName).getString(),b.mParentBoneIndex};
+  }
+  if(valid&&epic::hierarchy::resolve({actual.data(),bones.size()},{actual.data(),bones.size()},out))return true;
+ }
  if(bones.size()!=epic::stockpreview::stockEdges.size())return false;
  std::array<epic::adapter::Bone,epic::stockpreview::stockEdges.size()> input{};
  auto hierarchy=static_cast<int>(key);
@@ -288,12 +300,24 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
       epic::hierarchy::Parents targetOrder{};
       std::optional<epic::adapter::Profile> automatic;
       for(auto& [key,bones]:dest){
-       if(bones.size()!=(calibration?calibration->bones.size():epic::stockpreview::mapping.size()))continue;
+       if(bones.empty()||bones.size()>epic::hierarchy::maxBones||(calibration&&bones.size()!=calibration->bones.size()))continue;
        epic::hierarchy::Parents parents{},order{};
        if(!resolvePlayerParents(key,bones,parents))continue;
        std::array<epic::hierarchy::Bone,epic::hierarchy::maxBones> target{},profileBones{};
        for(std::size_t i=0;i<bones.size();++i)target[i]={(*bones[i].mName).getString(),parents[i]};
-       auto candidate=calibration?std::optional<epic::adapter::Profile>{}:epic::stockpreview::make({target.data(),bones.size()},swordPoses->rig);
+       std::optional<epic::adapter::Profile> candidate;
+       if(!calibration){
+        std::array<epic::adapter::Bone,epic::hierarchy::maxBones> observed{};
+        for(std::size_t i=0;i<bones.size();++i){
+         auto const& b=bones[i];auto& v=observed[i];v.name=target[i].name;v.parent=parents[i];
+         std::memcpy(v.current.data(),std::addressof(*b.mTransform),sizeof(v.current));
+         std::memcpy(v.rest.data(),std::addressof(*b.mDefaultTransform),sizeof(v.rest));
+        }
+        candidate=epic::stockpreview::makeCompatible({observed.data(),bones.size()},swordPoses->rig);
+        // Preserve the previous stock-only path for its already accepted rigs.
+        if(!candidate&&bones.size()==epic::stockpreview::mapping.size())
+         candidate=epic::stockpreview::make({target.data(),bones.size()},swordPoses->rig);
+       }
        if(!calibration&&!candidate)continue;
        auto const& profile=calibration?*calibration:*candidate;
        for(std::size_t i=0;i<profile.bones.size();++i)profileBones[i]={profile.bones[i].name,profile.bones[i].parent};
@@ -314,7 +338,7 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
        // Resample source joints at a bounded sub-tick time; never lerp raw
        // skin matrices (which can introduce non-orthogonal rotations).
        auto visualTime=std::chrono::steady_clock::now();
-       if((calibration||epic::stockpreview::restCompatible({input.data(),match->size()}))&&frame.clip.clip<swordPoses->catalog.entries().size()&&
+       if((calibration||epic::stockpreview::compatibleRest(p,{input.data(),match->size()}))&&frame.clip.clip<swordPoses->catalog.entries().size()&&
           epic::render::sampleFrame(frame,visualTime,swordPoses->rig,swordPoses->catalog.entries()[frame.clip.clip].pose,visualScratch)&&
           epic::adapter::evaluate(p,{input.data(),match->size()},{visualScratch.skin.data(),frame.count},result)){
         for(std::size_t i=0;i<match->size();++i)if(result.write[i]){
