@@ -1,4 +1,6 @@
 #include "weapons.hpp"
+#include "weapon_preview.hpp"
+#include "render_snapshot.hpp"
 #include <cassert>
 using namespace epic::weapons;
 int main(){
@@ -19,4 +21,37 @@ int main(){
  for(auto const& c:combos){assert(c.count<=4);if(c.style==Style::MOUNT){assert(!c.mount.empty()&&!c.count);}else{assert(c.count&&!c.dash.empty()&&!c.air.empty());}}
  auto a=audit([](auto p){return !expectedMissing(p);});assert(a.missing==2&&a.knownMissing==2);
  auto b=audit([](auto){return false;});assert(b.missing==b.references&&b.knownMissing==2);
+ // Synthetic local cache: verify source binding, sword parity, independent
+ // combo state, missing-clip rejection, and non-sword render duration.
+ epic::rig::Rig rig;epic::rig::Joint root;root.name="Root";root.sourceId=0;rig.joints.push_back(root);
+ epic::weaponpreview::Catalog cat;
+ auto make=[](std::string_view name,double duration){
+  epic::cache::Clip clip;clip.name=name;epic::cache::Track track;track.name="Root";
+  epic::cache::Key k;k.encoding=epic::cache::Encoding::trs;k.values[3]=1;k.values[7]=k.values[8]=k.values[9]=1;
+  track.keys.push_back(k);k.seconds=duration;track.keys.push_back(k);clip.tracks.push_back(track);return clip;
+ };
+ for(auto const& phase:epic::reference::sword)assert(cat.add(rig,make(phase.clip,.6)));
+ assert(cat.add(rig,make("biped/combat/axe_auto1",.8)));
+ assert(cat.add(rig,make("biped/combat/axe_auto2",1.2)));
+ auto bad=make("bad",.5);bad.tracks[0].name="Unmatched";assert(!cat.add(rig,bad));
+ cat.buildSequences();
+ auto sword=cat.select("minecraft:iron_sword");auto axe=cat.select("minecraft:iron_axe");
+ assert(sword&&axe&&!cat.select("tacz:iron_sword")&&!cat.select("minecraft:iron_hoe"));
+ epic::weaponpreview::Clock clock;epic::preview::Identity id{42,0};
+ assert(clock.swing(id,sword,cat));
+ for(unsigned i=0;i<8;++i){auto f=clock.tick(id,sword,cat);assert(f&&f->clip==0);}
+ assert(clock.swing(id,sword,cat));assert(clock.tick(id,sword,cat)->clip==1);
+ assert(!clock.tick(id,axe,cat));assert(clock.swing(id,axe,cat));
+ auto f=clock.tick(id,axe,cat);assert(f&&f->clip==3&&f->duration==.8);
+ assert(!clock.swing(id,axe,cat));
+ for(unsigned i=1;i<16;++i)assert(clock.tick(id,axe,cat));
+ assert(clock.swing(id,axe,cat));assert(clock.tick(id,axe,cat)->clip==4);
+ assert(!clock.tick({42,1},axe,cat));
+ epic::render::Mailbox box;epic::render::Frame frame;std::array<epic::pose::Matrix,1> skin{};
+ auto now=epic::render::Time{}+std::chrono::seconds(1);
+ assert(box.publish(id,1,{4,1.1f,1.2},skin,now));
+ assert(box.read(id,1,now,frame));
+ assert(epic::render::renderTime(frame,now));
+ assert(!box.publish(id,1,{4,1.3f,1.2},skin,now));
+ assert(!box.publish(id,1,{4,0,0},skin,now));
 }
