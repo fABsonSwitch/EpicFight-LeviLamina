@@ -12,25 +12,28 @@ struct Request{
  std::string weapon;
  worldsword::ActorPose pose;
 };
-struct Contact{std::uint64_t target{};unsigned clip{};double from{},to{};worldsword::ActorPose before,after;};
+struct Contact{std::uint64_t target{};unsigned clip{};double from{},to{};worldsword::ActorPose before,after;std::uint64_t serial{};unsigned interval{};};
 class State{
  Request req_;
  unsigned next_{},clip_{},age_{};
- bool tracking_{},pending_{};
+ bool tracking_{},pending_{},issued_{};
+ std::uint64_t serial_{};
+ void invalidate(){if(++serial_==0)++serial_;issued_=false;}
 public:
  bool pending()const{return pending_;}
- void clear(){req_={};next_=clip_=age_=0;tracking_=pending_=false;}
+ void clear(){invalidate();req_={};next_=clip_=age_=0;tracking_=pending_=false;}
  bool begin(Request req){
   if(!req.attacker.actor||!req.target||req.target==req.attacker.actor||!preview::sword(req.weapon)||!worldsword::modelToWorld(req.pose)){clear();return false;}
   if(tracking_&&(req.attacker!=req_.attacker||req.weapon!=req_.weapon||age_>preview::comboTimeoutTicks))clear();
   if(tracking_&&static_cast<double>(age_)/20.+1e-8<reference::sword[clip_].recovery)return false;
   req_=std::move(req);clip_=next_;next_=(next_+1)%static_cast<unsigned>(reference::sword.size());
-  age_=0;tracking_=pending_=true;return true;
+  invalidate();age_=0;tracking_=pending_=true;return true;
  }
  // Call once per server player tick. Consume each interval even when the
  // adapter fails; never catch up or reuse a rejected contact.
  std::optional<Contact> tick(preview::Identity id,std::string_view weapon,worldsword::ActorPose now){
   if(!tracking_)return {};
+  issued_=false;
   if(id!=req_.attacker||weapon!=req_.weapon||!worldsword::interpolate(req_.pose,now,1)){clear();return {};}
   auto old=req_.pose;req_.pose=now;
   if(age_>preview::comboTimeoutTicks){clear();return {};}
@@ -43,9 +46,16 @@ public:
   auto a=worldsword::interpolate(old,now,(lo-from)/(to-from));
   auto b=worldsword::interpolate(old,now,(hi-from)/(to-from));
   if(!a||!b){clear();return {};}
-  return Contact{req_.target,clip_,lo,hi,*a,*b};
+  issued_=true;
+  return Contact{req_.target,clip_,lo,hi,*a,*b,serial_,age_};
  }
- void consume(){pending_=false;}
+ // A contact from an earlier tick, cancelled request, or already consumed
+ // interval cannot be replayed. The last contact interval remains valid
+ // even though pending_ has become false at its end.
+ bool consume(Contact const& c){
+  if(!tracking_||!issued_||c.serial!=serial_||c.interval!=age_||c.target!=req_.target||c.clip!=clip_)return false;
+  pending_=false;issued_=false;return true;
+ }
 };
 inline bool touches(Contact const& c,rig::Rig const& r,rig::BoundClip const& clip,std::size_t tool,collision::Box target,rig::Sample& scratch,sweep::Samples& boxes){
  if(c.clip>=reference::sword.size()||c.to<=c.from||!collision::finite(target.center)||!collision::validHalf(target.half))return false;
