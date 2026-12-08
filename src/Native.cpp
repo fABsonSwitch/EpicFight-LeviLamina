@@ -13,6 +13,7 @@
 #include "mob_calibration.hpp"
 #include "hierarchy.hpp"
 #include "stock_preview.hpp"
+#include "weapons.hpp"
 #include "mc/client/model/models/SkeletalHierarchy.h"
 #include "mc/client/model/models/SkeletalHierarchyBone.h"
 #include "mc/world/actor/animation/ActorSkeletalAnimationPlayer.h"
@@ -370,6 +371,8 @@ class Mod{
      auto candidate=std::make_unique<epic::cache::IndexedLibrary>(std::move(decoded));
      if(!candidate->clip("biped/combat/sword_auto1")||!candidate->clip("biped/combat/sword_auto2")||!candidate->clip("biped/combat/sword_auto3")){logger().warn("Epic Fight: sword clips absent; cache rejected");return;}
      logger().info("Epic Fight: indexed {} clips and {} keyframes; rendering not connected",candidate->inventory().clips.size(),candidate->inventory().keys);
+     auto weaponAudit=epic::weapons::audit([&](std::string_view path){return candidate->clip(path)!=nullptr;});
+     logger().info("EPIC_WEAPON_REGISTRY combos={} motions={} skills={} references={} missing={} knownMissing={} (registry only; native sword preview unchanged)",epic::weapons::combos.size(),epic::weapons::motions.size(),epic::weapons::skills.size(),weaponAudit.references,weaponAudit.missing,weaponAudit.knownMissing);
      assets=std::move(candidate);
      loadSwordPoses(file.parent_path()/L"armatures.efrg");
    }catch(std::exception const& e){logger().warn("Epic Fight: local cache rejected: {}",e.what());}
