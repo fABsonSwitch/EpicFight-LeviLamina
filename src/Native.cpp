@@ -8,6 +8,7 @@
 #include "rig.hpp"
 #include "preview.hpp"
 #include "sword_sweep.hpp"
+#include "render_snapshot.hpp"
 #include "mc/world/item/ItemStack.h"
 #include "mc/world/actor/ActorSwingSource.h"
 #include "mc/world/item/HandSlot.h"
@@ -37,6 +38,8 @@ static std::mutex previewMutex;
 static std::unique_ptr<SwordPoseAssets> swordPoses;
 static epic::preview::Clock previewClock;
 static epic::rig::Sample previewScratch;
+static epic::rig::Sample collisionPoseScratch;
+static epic::render::Mailbox renderMailbox;
 static bool previewReported=false,sweepReported=false;
 static epic::sweep::Samples sweepScratch;
 static auto& logger(){return ll::mod::NativeMod::current()->getLogger();}
@@ -58,19 +61,20 @@ LL_TYPE_INSTANCE_HOOK(PlayerTick,ll::memory::HookPriority::Normal,LocalPlayer,&L
  static thread_local Observation previous;
  try{
    auto g=generation.load();
-   if(!isAlive()||!hasRuntimeID()){previous={};std::lock_guard lock(previewMutex);previewClock.clear();return;}
+   if(!isAlive()||!hasRuntimeID()){previous={};std::lock_guard lock(previewMutex);previewClock.clear();renderMailbox.clear();return;}
    auto id=static_cast<std::uint64_t>(getRuntimeID().rawID);
    auto dim=static_cast<int>(getDimensionId());auto sleeping=isSleeping();
    if(!previous.ready||previous.gen!=g||previous.id!=id||previous.dim!=dim||previous.sleeping!=sleeping){
       logger().info("Epic Fight native lifecycle observer: dimension={} sleeping={}",dim,sleeping);
       previous={g,id,dim,true,sleeping};
    }
-   if(sleeping){std::lock_guard lock(previewMutex);previewClock.clear();return;}
+   if(sleeping){std::lock_guard lock(previewMutex);previewClock.clear();renderMailbox.clear();return;}
    std::lock_guard lock(previewMutex);
-   if(!swordPoses||!previewClock.active())return;
+   if(!enabled.load()||g!=generation.load()||!swordPoses||!previewClock.active()){renderMailbox.clear();return;}
    auto frame=previewClock.tick({id,dim},epic::preview::sword(getCarriedItem().getTypeName()));
    if(frame){
-     if(!epic::rig::evaluate(swordPoses->rig,swordPoses->clips[frame->clip],frame->seconds,previewScratch)){previewClock.clear();return;}
+     if(!epic::rig::evaluate(swordPoses->rig,swordPoses->clips[frame->clip],frame->seconds,previewScratch)){previewClock.clear();renderMailbox.clear();return;}
+     renderMailbox.publish({id,dim},g,*frame,{previewScratch.skin.data(),swordPoses->rig.joints.size()},std::chrono::steady_clock::now());
      if(!previewReported){previewReported=true;logger().info("Epic Fight: native swing-driven source pose evaluated; no renderer or damage connected");}
      // Sample the blade in SOURCE model space only. Never query entities or
      // apply damage using these coordinates until world basis is verified.
@@ -78,22 +82,23 @@ LL_TYPE_INSTANCE_HOOK(PlayerTick,ll::memory::HookPriority::Normal,LocalPlayer,&L
        auto const& phase=epic::reference::sword[frame->clip];
        auto end=static_cast<double>(frame->seconds);
        auto identity=[](float)->std::optional<epic::pose::Matrix>{return epic::pose::Matrix{};};
-       auto ok=epic::sweep::collect(swordPoses->rig,swordPoses->clips[frame->clip],swordPoses->toolIndex,phase,std::max(0.,end-.05),end,1,0,identity,previewScratch,sweepScratch);
+       auto ok=epic::sweep::collect(swordPoses->rig,swordPoses->clips[frame->clip],swordPoses->toolIndex,phase,std::max(0.,end-.05),end,1,0,identity,collisionPoseScratch,sweepScratch);
        if(ok&&sweepScratch.count&&!sweepReported){sweepReported=true;logger().info("Epic Fight: source sword sweep sampled; world transform and damage not connected");}
      }
-   }
- }catch(...){previous={};std::lock_guard lock(previewMutex);previewClock.clear();}
+   }else{renderMailbox.clear();}
+ }catch(...){previous={};std::lock_guard lock(previewMutex);previewClock.clear();renderMailbox.clear();}
 }
 // Exact signature observed in pinned 26.60.13 SDK LocalPlayer.h (CI run 47678436512).
 LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&LocalPlayer::$swing,bool,::ActorSwingSource source,::HandSlot hand){
  auto result=origin(source,hand);
  if(!result||!enabled.load(std::memory_order_acquire)||source!=::ActorSwingSource::Attack||hand!=::HandSlot::Mainhand)return result;
  try{
-   if(!isAlive()||!hasRuntimeID()||isSleeping())return result;
+   if(!isAlive()||!hasRuntimeID()||isSleeping()){std::lock_guard lock(previewMutex);previewClock.clear();renderMailbox.clear();return result;}
    auto previous=acceptedSwings.fetch_add(1,std::memory_order_relaxed);
    if(previous==0)logger().info("Epic Fight: native accepted mainhand attack swing observed (diagnostic; vanilla handling unchanged)");
    std::lock_guard lock(previewMutex);
-   if(swordPoses)previewClock.swing({static_cast<std::uint64_t>(getRuntimeID().rawID),static_cast<int>(getDimensionId())},epic::preview::sword(getCarriedItem().getTypeName()));
+   renderMailbox.clear();
+   if(enabled.load()&&swordPoses)previewClock.swing({static_cast<std::uint64_t>(getRuntimeID().rawID),static_cast<int>(getDimensionId())},epic::preview::sword(getCarriedItem().getTypeName()));
  }catch(...){}
  return result;
 }
@@ -119,11 +124,11 @@ class Mod{
        for(unsigned frame=0;frame<=12;++frame)if(!epic::rig::evaluate(candidate->rig,*bound,frame/20.f,scratch))throw std::runtime_error("invalid source sword pose");
        candidate->clips[i]=std::move(*bound);
      }
-     {std::lock_guard lock(previewMutex);swordPoses=std::move(candidate);previewClock.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}
+     {std::lock_guard lock(previewMutex);swordPoses=std::move(candidate);previewClock.clear();renderMailbox.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}
      logger().info("Epic Fight: three sword clips bound and sampled against source biped; native rendering not connected");
    }catch(std::exception const& e){logger().warn("Epic Fight: local armature cache rejected: {}",e.what());}
  }
- void clearAssets(){{std::lock_guard lock(previewMutex);swordPoses.reset();previewClock.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}assets.reset();}
+ void clearAssets(){{std::lock_guard lock(previewMutex);swordPoses.reset();previewClock.clear();renderMailbox.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}assets.reset();}
  static inline int moduleAnchor=0;
  void loadAssets(){
    // Resolve alongside this DLL, never from the process working directory.

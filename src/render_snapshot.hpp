@@ -1,0 +1,56 @@
+#pragma once
+#include "preview.hpp"
+#include "retarget.hpp"
+#include <chrono>
+#include <mutex>
+namespace epic::render {
+using Time=std::chrono::steady_clock::time_point;
+struct Frame {
+ preview::Identity id{};
+ unsigned generation{};
+ preview::Frame clip{};
+ Time published{};
+ std::size_t count{};
+ std::array<pose::Matrix,rig::maxJoints> skin{};
+};
+// One local player's diagnostic pose. Fixed storage; no renderer-owned
+// pointers, allocation, or blocking wait in the consumer. A contended
+// read falls back to vanilla for that frame. Actor/world identity and
+// lifecycle generation must be checked against the actual render context.
+class Mailbox{
+ mutable std::mutex mutex_;
+ Frame frame_;
+ bool valid_{};
+public:
+ void clear(){std::lock_guard lock(mutex_);valid_=false;}
+ bool publish(preview::Identity id,unsigned generation,preview::Frame clip,
+              std::span<const pose::Matrix> skin,Time now){
+  std::lock_guard lock(mutex_);
+  valid_=false;
+  if(!id.actor||!generation||clip.clip>=reference::sword.size()||
+     !std::isfinite(clip.seconds)||clip.seconds<0||
+     clip.seconds>reference::sword[clip.clip].duration+1e-6||
+     skin.empty()||skin.size()>rig::maxJoints)return false;
+  for(auto const& m:skin)if(!source::affine(m))return false;
+  frame_.id=id;frame_.generation=generation;frame_.clip=clip;frame_.published=now;frame_.count=skin.size();
+  std::copy(skin.begin(),skin.end(),frame_.skin.begin());valid_=true;return true;
+ }
+ bool read(preview::Identity id,unsigned generation,Time now,Frame& out)const{
+  std::unique_lock lock(mutex_,std::try_to_lock);
+  if(!lock.owns_lock()||!valid_||frame_.id!=id||frame_.generation!=generation||
+     now<frame_.published||now-frame_.published>std::chrono::milliseconds(100))return false;
+  out.id=frame_.id;out.generation=frame_.generation;out.clip=frame_.clip;out.published=frame_.published;out.count=frame_.count;
+  std::copy_n(frame_.skin.begin(),frame_.count,out.skin.begin());return true;
+ }
+};
+// Render adapter entry point: actual owner/rig calibration remains the
+// responsibility of the concrete SDK hook. Never infer identity from
+// a reused model pointer or write to animation components outside rendering.
+inline bool retargetFrame(Frame const& frame,std::span<const retarget::BoneMapping> mapping,
+                          std::span<const pose::Matrix> stock,pose::Matrix const& basis,
+                          Context context,retarget::Output& output){
+ auto ownership=resolve(context);
+ if(ownership.pose!=Owner::epic||!frame.count||frame.count>rig::maxJoints)return false;
+ return retarget::evaluate(mapping,stock,{frame.skin.data(),frame.count},basis,ownership,output);
+}
+}
