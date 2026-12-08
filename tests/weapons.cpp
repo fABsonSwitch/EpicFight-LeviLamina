@@ -65,6 +65,16 @@ int main(){
  for(unsigned i=1;i<16;++i)assert(clock.tick(id,axe,cat));
  assert(clock.swing(id,axe,cat));assert(clock.tick(id,axe,cat)->clip==4);
  assert(!clock.tick({42,1},axe,cat));
+ auto dash=cat.attack(Family::SWORD,Style::ONE_HAND,epic::weaponpreview::Catalog::AttackEvent::dash);
+ assert(dash&&clock.swing(id,sword,cat,dash));
+ auto dashFrame=clock.tick(id,sword,cat);
+ assert(dashFrame&&dashFrame->clip==*dash);
+ assert(!clock.swing(id,sword,cat));
+ for(unsigned i=1;i<14;++i)assert(clock.tick(id,sword,cat)->clip==*dash);
+ assert(clock.swing(id,sword,cat));assert(clock.tick(id,sword,cat)->clip==0);
+ assert(!clock.tick(id,dual,cat));assert(clock.swing(id,dual,cat));
+ assert(clock.tick(id,dual,cat)->clip==dual->ids[0]);
+ assert(!clock.swing(id,dual,cat,999999u));assert(!clock.active());
  epic::render::Mailbox box;epic::render::Frame frame;std::array<epic::pose::Matrix,1> skin{};
  auto now=epic::render::Time{}+std::chrono::seconds(1);
  assert(box.publish(id,1,{4,1.1f,1.2},skin,now));
