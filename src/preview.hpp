@@ -13,7 +13,7 @@ constexpr bool sword(std::string_view item){
  item=="minecraft:copper_sword";
 }
 struct Identity{std::uint64_t actor{};int dimension{};friend bool operator==(Identity const&,Identity const&)=default;};
-struct Frame{unsigned clip{};float seconds{};};
+struct Frame{unsigned clip{};float seconds{};double duration{};};
 // Grounded basic sword sequence from upstream BasicAttack and
 // BasicAttackAnimation: recovery gates another basic attack; increment modulo
 // three on accepted action; expire the counter after >16 ticks since action.
