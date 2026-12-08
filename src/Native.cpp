@@ -9,6 +9,8 @@
 #include "preview.hpp"
 #include "sword_sweep.hpp"
 #include "render_snapshot.hpp"
+#include "rotation_adapter.hpp"
+#include "mc/world/actor/animation/BoneOrientationTransform.h"
 #include "mc/world/item/ItemStack.h"
 #include "mc/world/gamemode/GameMode.h"
 #include "mc/world/actor/Actor.h"
@@ -52,6 +54,8 @@ static epic::preview::Clock previewClock;
 static epic::rig::Sample previewScratch;
 static epic::rig::Sample collisionPoseScratch;
 static epic::render::Mailbox renderMailbox;
+static std::optional<epic::adapter::Profile> calibration;
+static std::atomic<bool> writeReported{false};
 static bool previewReported=false,sweepReported=false;
 static epic::sweep::Samples sweepScratch;
 static auto& logger(){return ll::mod::NativeMod::current()->getLogger();}
@@ -135,8 +139,10 @@ LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&
 using BoneMap=std::unordered_map<::SkeletalHierarchyIndex,std::vector<::BoneOrientation>>;
 LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnimationControllerPlayer,&ActorAnimationControllerPlayer::$applyToPose,void,
  ::ApplyAnimationContext const& context,::RenderParams& params,BoneMap& dest,float weight){
+ static thread_local unsigned depth=0;
+ struct Depth{unsigned& d;explicit Depth(unsigned& v):d(v){++d;}~Depth(){--d;}} guard(depth);
  origin(context,params,dest,weight);
- if(!enabled.load(std::memory_order_acquire)||renderObserved.load(std::memory_order_relaxed))return;
+ if(depth!=1||!enabled.load(std::memory_order_acquire))return;
  try{
    // TypedStorage aliases scalar/pointer types directly; only class storage
    // uses operator*. Check the raw actor pointer before dereferencing.
@@ -146,7 +152,40 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
    epic::preview::Identity id{static_cast<std::uint64_t>(actor->getRuntimeID().rawID),static_cast<int>(actor->getDimensionId())};
    static thread_local epic::render::Frame frame;
    if(!renderMailbox.read(id,generation.load(),std::chrono::steady_clock::now(),frame))return;
-   if(dest.empty()||renderObserved.exchange(true))return;
+   if(dest.empty())return;
+   // Experimental write path, off unless an explicit local calibration
+   // profile was loaded. Match exactly one hierarchy; no partial mutation.
+   {
+    std::unique_lock lock(previewMutex,std::try_to_lock);
+    if(lock.owns_lock()&&enabled.load()&&frame.generation==generation.load()&&calibration&&
+       renderMailbox.read(id,frame.generation,std::chrono::steady_clock::now(),frame)){
+      auto& p=*calibration;
+      std::vector<::BoneOrientation>* match=nullptr;
+      for(auto& [key,bones]:dest){
+       (void)key;if(bones.size()!=p.bones.size())continue;
+       bool same=true;for(std::size_t i=0;i<bones.size();++i)
+         if((*bones[i].mName).getString()!=p.bones[i].name||bones[i].mParentBoneIndex!=p.bones[i].parent){same=false;break;}
+       if(same){if(match){match=nullptr;break;}match=&bones;}
+      }
+      if(match){
+       std::array<epic::adapter::Bone,epic::rig::maxJoints> input{};
+       for(std::size_t i=0;i<match->size();++i){
+        auto const& b=(*match)[i];auto& v=input[i];v.name=(*b.mName).getString();v.parent=b.mParentBoneIndex;
+        std::memcpy(v.current.data(),std::addressof(*b.mTransform),sizeof(v.current));
+        std::memcpy(v.rest.data(),std::addressof(*b.mDefaultTransform),sizeof(v.rest));
+       }
+       static thread_local epic::adapter::Result result;
+       if(epic::adapter::evaluate(p,{input.data(),match->size()},{frame.skin.data(),frame.count},result)){
+        for(std::size_t i=0;i<match->size();++i)if(result.write[i]){
+         auto& target=*(*match)[i].mTransform;
+         std::memcpy(reinterpret_cast<std::byte*>(std::addressof(target))+p.slot*3*sizeof(float),result.rotation[i].data(),3*sizeof(float));
+        }
+        if(!writeReported.exchange(true))logger().warn("Epic Fight: experimental calibrated sword rotations applied; in-game validation required");
+       }
+      }
+    }
+   }
+   if(renderObserved.exchange(true))return;
    logger().info("Epic Fight: controller pose callback matched local source sword frame {}; {} target hierarchies (read only)",frame.clip.clip,dest.size());
    std::size_t reported=0;
    for(auto const& [hierarchy,bones]:dest){
@@ -194,11 +233,21 @@ class Mod{
        for(unsigned frame=0;frame<=12;++frame)if(!epic::rig::evaluate(candidate->rig,*bound,frame/20.f,scratch))throw std::runtime_error("invalid source sword pose");
        candidate->clips[i]=std::move(*bound);
      }
-     {std::lock_guard lock(previewMutex);swordPoses=std::move(candidate);previewClock.clear();renderMailbox.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}
+     std::optional<epic::adapter::Profile> profile;
+     auto profilePath=file.parent_path()/L"preview-calibration.txt";
+     if(std::filesystem::exists(profilePath)){
+       try{
+        if(std::filesystem::file_size(profilePath)>16384)throw std::runtime_error("calibration too large");
+        std::ifstream input(profilePath);
+        profile=epic::adapter::load(input,candidate->rig);
+        logger().warn("Epic Fight: opt-in experimental local rotation preview enabled");
+       }catch(std::exception const& e){logger().warn("Epic Fight: calibration rejected: {}",e.what());}
+     }
+     {std::lock_guard lock(previewMutex);calibration=std::move(profile);writeReported=false;swordPoses=std::move(candidate);previewClock.clear();renderMailbox.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}
      logger().info("Epic Fight: three sword clips bound and sampled against source biped; native rendering not connected");
    }catch(std::exception const& e){logger().warn("Epic Fight: local armature cache rejected: {}",e.what());}
  }
- void clearAssets(){{std::lock_guard lock(previewMutex);swordPoses.reset();previewClock.clear();renderMailbox.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}assets.reset();}
+ void clearAssets(){{std::lock_guard lock(previewMutex);swordPoses.reset();calibration.reset();writeReported=false;previewClock.clear();renderMailbox.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}assets.reset();}
  static inline int moduleAnchor=0;
  void loadAssets(){
    // Resolve alongside this DLL, never from the process working directory.
