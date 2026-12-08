@@ -273,10 +273,19 @@ LL_TYPE_INSTANCE_HOOK(HostTargetAttack,ll::memory::HookPriority::Normal,Player,&
  if(hostReplay||!enabled.load()||!hostSwordEnabled.load()||cause!=::SharedTypes::Legacy::ActorDamageCause::EntityAttack)
   return origin(target,cause);
  try{
-  if(!hostEligible(*this)||target.isPlayer()||!target.isAlive()||!target.hasRuntimeID()||target.getDimensionId()!=getDimensionId())
-   return origin(target,cause);
-  auto p=worldPose(*this);if(!p||!actorBounds(target))return origin(target,cause);
-  if(!canAttack(target)||!canSee(target.getHeadPos(),::ShapeType::Collision))return noHostHit();
+  // A vanilla fallback must cancel an outstanding deferred request first.
+  // Never call native origin while holding the preview mutex.
+  auto cancel=[&](){
+   if(!hasRuntimeID())return;
+   auto id=epic::preview::Identity{static_cast<std::uint64_t>(getRuntimeID().rawID),static_cast<int>(getDimensionId())};
+   std::lock_guard lock(previewMutex);
+   if(auto* slot=hostSlot(id,false))slot->state.clear();
+  };
+  if(!hostEligible(*this)||target.isPlayer()||!target.isAlive()||!target.hasRuntimeID()||target.getDimensionId()!=getDimensionId()){
+   cancel();return origin(target,cause);
+  }
+  auto p=worldPose(*this);if(!p||!actorBounds(target)){cancel();return origin(target,cause);}
+  if(!canAttack(target)||!canSee(target.getHeadPos(),::ShapeType::Collision)){cancel();return noHostHit();}
   auto id=epic::preview::Identity{static_cast<std::uint64_t>(getRuntimeID().rawID),static_cast<int>(getDimensionId())};
   std::lock_guard lock(previewMutex);
   if(!enabled.load()||!hostSwordEnabled.load()||!swordPoses)return noHostHit();
@@ -292,6 +301,7 @@ LL_TYPE_INSTANCE_HOOK(HostPlayerTick,ll::memory::HookPriority::Normal,ServerPlay
  try{
   if(!hasRuntimeID())return;
   auto id=epic::preview::Identity{static_cast<std::uint64_t>(getRuntimeID().rawID),static_cast<int>(getDimensionId())};
+  auto gen=generation.load();
   std::optional<epic::targetedsword::Contact> contact;
   {
    std::lock_guard lock(previewMutex);
@@ -311,14 +321,14 @@ LL_TYPE_INSTANCE_HOOK(HostPlayerTick,ll::memory::HookPriority::Normal,ServerPlay
   auto b=actorBounds(*target);if(!b)return;
   {
    std::lock_guard lock(previewMutex);
-   auto* slot=hostSlot(id,false);if(!slot||!swordPoses||!enabled.load()||!hostSwordEnabled.load())return;
+   auto* slot=hostSlot(id,false);if(!slot||!swordPoses||!enabled.load()||!hostSwordEnabled.load()||gen!=generation.load())return;
    auto clip=contact->clip;
    if(clip>=epic::reference::sword.size()||clip>=swordPoses->catalog.entries().size())return;
    if(!epic::targetedsword::touches(*contact,swordPoses->rig,swordPoses->catalog.entries()[clip].pose,
       swordPoses->toolIndex,*b,collisionPoseScratch,sweepScratch))return;
-   slot->state.consume();
+   if(!slot->state.consume(*contact))return;
   }
-  if(!hostEligible(*this)||!target->isAlive()||!enabled.load()||!hostSwordEnabled.load())return;
+  if(!hostEligible(*this)||!target->isAlive()||!enabled.load()||!hostSwordEnabled.load()||gen!=generation.load())return;
   struct Replay{Replay(){hostReplay=true;}~Replay(){hostReplay=false;}} replay;
   auto result=static_cast<Player&>(*this).attack(*target,::SharedTypes::Legacy::ActorDamageCause::EntityAttack);
   logger().info("EPIC_HOST_SWORD_CONTACT clip={} nativeAttackAccepted={}",contact->clip,static_cast<bool>(result));
