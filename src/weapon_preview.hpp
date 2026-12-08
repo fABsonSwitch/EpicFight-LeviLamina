@@ -51,7 +51,7 @@ public:
 };
 class Clock {
  preview::Identity id_{};Sequence const* sequence_{};unsigned current_{},next_{},age_{};
- static unsigned timeout(Entry const& e){return std::max(preview::comboTimeoutTicks,static_cast<unsigned>(std::ceil(e.duration*20.))+4);}
+ static unsigned timeout(Entry const& e){return std::max(preview::comboTimeoutTicks,static_cast<unsigned>(std::ceil(e.duration*20.-1e-5))+4);}
 public:
  bool active()const{return sequence_!=nullptr;}
  void clear(){id_={};sequence_=nullptr;current_=next_=age_=0;}
@@ -61,7 +61,7 @@ public:
   auto const& entries=cat.entries();
   for(unsigned i=0;i<seq->count;++i)if(seq->ids[i]>=entries.size()){clear();return false;}
   if(active()&&age_>timeout(entries[current_]))clear();
-  if(active()&&static_cast<double>(age_)/20.+1e-9<entries[current_].recovery)return false;
+  if(active()&&static_cast<double>(age_)/20.+1e-6<entries[current_].recovery)return false;
   id_=id;sequence_=seq;current_=seq->ids[next_];next_=(next_+1)%seq->count;age_=0;return true;
  }
  std::optional<preview::Frame> tick(preview::Identity id,Sequence const* seq,Catalog const& cat){
@@ -69,7 +69,7 @@ public:
   auto const& entries=cat.entries();if(current_>=entries.size()){clear();return {};}
   auto const& e=entries[current_];if(age_>timeout(e)){clear();return {};}
   double seconds=static_cast<double>(age_++)/20.;
-  if(seconds>e.duration)return {};
+  if(seconds>e.duration+1e-6)return {};
   return preview::Frame{current_,static_cast<float>(seconds),e.duration};
  }
 };
