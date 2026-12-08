@@ -290,7 +290,7 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
    static thread_local epic::render::Frame frame;
    if(!renderMailbox.read(id,generation.load(),std::chrono::steady_clock::now(),frame))return;
    if(dest.empty())return;
-   // Experimental sword rendering: exact stock rig only, or an explicit local profile.
+   // Combat-only rendering: verified stock-core rig, or explicit local profile.
    // Resolve -2 using registered topology; no partial mutation.
    {
     std::unique_lock lock(previewMutex,std::try_to_lock);
@@ -299,6 +299,8 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
       std::vector<::BoneOrientation>* match=nullptr;
       epic::hierarchy::Parents targetOrder{};
       std::optional<epic::adapter::Profile> automatic;
+      epic::adapter::Profile const* cached=nullptr;
+      static thread_local epic::stockpreview::ProfileCache profileCache;
       for(auto& [key,bones]:dest){
        if(bones.empty()||bones.size()>epic::hierarchy::maxBones||(calibration&&bones.size()!=calibration->bones.size()))continue;
        epic::hierarchy::Parents parents{},order{};
@@ -313,10 +315,12 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
          std::memcpy(v.current.data(),std::addressof(*b.mTransform),sizeof(v.current));
          std::memcpy(v.rest.data(),std::addressof(*b.mDefaultTransform),sizeof(v.rest));
         }
+        if(dest.size()==1){
+         cached=profileCache.get({observed.data(),bones.size()},swordPoses->rig,frame.generation,order);
+         if(cached){match=&bones;targetOrder=order;break;}
+         continue;
+        }
         candidate=epic::stockpreview::makeCompatible({observed.data(),bones.size()},swordPoses->rig);
-        // Preserve the previous stock-only path for its already accepted rigs.
-        if(!candidate&&bones.size()==epic::stockpreview::mapping.size())
-         candidate=epic::stockpreview::make({target.data(),bones.size()},swordPoses->rig);
        }
        if(!calibration&&!candidate)continue;
        auto const& profile=calibration?*calibration:*candidate;
@@ -326,7 +330,7 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
        }
       }
       if(match){
-       auto const& p=calibration?*calibration:*automatic;
+       auto const& p=calibration?*calibration:(cached?*cached:*automatic);
        std::array<epic::adapter::Bone,epic::rig::maxJoints> input{};
        for(std::size_t i=0;i<match->size();++i){
         auto const& b=(*match)[static_cast<std::size_t>(targetOrder[i])];auto& v=input[i];v.name=(*b.mName).getString();v.parent=p.bones[i].parent;
