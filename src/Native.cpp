@@ -9,6 +9,8 @@
 #include "rig.hpp"
 #include "preview.hpp"
 #include "sword_sweep.hpp"
+#include "world_sword.hpp"
+#include "mc/world/level/Level.h"
 #include "render_snapshot.hpp"
 #include "rotation_adapter.hpp"
 #include "mob_calibration.hpp"
@@ -71,6 +73,54 @@ static std::array<bool,epic::cache::maxClips> writtenClips{};
 static bool autoPreview=false;
 static bool previewReported=false,sweepReported=false;
 static epic::sweep::Samples sweepScratch;
+static bool worldProbe=false;
+static epic::collision::StrikeLedger worldLedger;
+static std::optional<epic::worldsword::ActorPose> previousWorldPose;
+static epic::preview::Identity previousWorldIdentity{};
+template<class A> static std::optional<epic::collision::Box> actorBounds(A const& a){
+ auto const& b=a.getAABB();
+ if constexpr(requires{b.min.x;b.min.y;b.min.z;b.max.x;b.max.y;b.max.z;})
+  return epic::worldsword::bounds({b.min.x,b.min.y,b.min.z},{b.max.x,b.max.y,b.max.z});
+ else if constexpr(requires{b.mMin.x;b.mMin.y;b.mMin.z;b.mMax.x;b.mMax.y;b.mMax.z;})
+  return epic::worldsword::bounds({b.mMin.x,b.mMin.y,b.mMin.z},{b.mMax.x,b.mMax.y,b.mMax.z});
+ else return {};
+}
+template<class A> static std::optional<epic::worldsword::ActorPose> worldPose(A const& actor){
+ auto box=actorBounds(actor);if(!box)return {};
+ double yaw{};
+ if constexpr(requires{static_cast<double>(actor.getRotation().y);})yaw=actor.getRotation().y;
+ else if constexpr(requires{static_cast<double>(actor.getYRot());})yaw=actor.getYRot();
+ else return {};
+ epic::worldsword::ActorPose out{{box->center.x,box->center.y-box->half.y,box->center.z},yaw};
+ if(!epic::worldsword::modelToWorld(out))return {};
+ return out;
+}
+template<class L> static std::optional<std::size_t> queryActors(L& level,epic::preview::Identity id,epic::collision::Box broad,std::span<epic::collision::Target> out){
+ if constexpr(requires{level.getRuntimeActorList();}){
+  auto actors=level.getRuntimeActorList();
+  // Diagnostic only; never issue attacks on this list.
+  if(actors.size()>4096)return {};
+  std::size_t n=0;
+  for(auto* actor:actors){
+   if(!actor||!actor->isAlive()||!actor->hasRuntimeID()||static_cast<int>(actor->getDimensionId())!=id.dimension)continue;
+   auto target=static_cast<std::uint64_t>(actor->getRuntimeID().rawID);
+   if(target==id.actor)continue;
+   auto bounds=actorBounds(*actor);if(!bounds||!epic::worldsword::overlap(broad,*bounds))continue;
+   if(n==out.size())return {};
+   out[n++]={target,*bounds};
+  }
+  return n;
+ }else return {};
+}
+template<class A> static std::optional<std::size_t> queryLocalActors(A& actor,epic::preview::Identity id,epic::collision::Box broad,std::span<epic::collision::Target> out){
+ if constexpr(requires{actor.getLevel();}){
+  auto&& level=actor.getLevel();
+  if constexpr(std::is_pointer_v<std::remove_reference_t<decltype(level)>>){
+   if(!level)return {};
+   return queryActors(*level,id,broad,out);
+  }else return queryActors(level,id,broad,out);
+ }else return {};
+}
 static auto& logger(){return ll::mod::NativeMod::current()->getLogger();}
 static bool versionOK(){
  auto v=ll::getLoaderVersion();
@@ -100,6 +150,9 @@ LL_TYPE_INSTANCE_HOOK(PlayerTick,ll::memory::HookPriority::Normal,LocalPlayer,&L
    if(sleeping){std::lock_guard lock(previewMutex);previewClock.clear();renderMailbox.clear();return;}
    std::lock_guard lock(previewMutex);
    if(!enabled.load()||g!=generation.load()||!swordPoses||!previewClock.active()){renderMailbox.clear();return;}
+   auto currentWorld=worldProbe?worldPose(*this):std::nullopt;
+   auto oldWorld=previousWorldIdentity==epic::preview::Identity{id,dim}?previousWorldPose:std::nullopt;
+   previousWorldPose=currentWorld;previousWorldIdentity={id,dim};
    auto frame=previewClock.tick({id,dim},swordPoses->catalog.select(getCarriedItem().getTypeName(),getOffhandSlot().getTypeName()),swordPoses->catalog);
    if(frame){
      if(!epic::rig::evaluate(swordPoses->rig,swordPoses->catalog.entries()[frame->clip].pose,frame->seconds,previewScratch)){previewClock.clear();renderMailbox.clear();return;}
@@ -112,7 +165,20 @@ LL_TYPE_INSTANCE_HOOK(PlayerTick,ll::memory::HookPriority::Normal,LocalPlayer,&L
        auto end=static_cast<double>(frame->seconds);
        auto identity=[](float)->std::optional<epic::pose::Matrix>{return epic::pose::Matrix{};};
        auto ok=epic::sweep::collect(swordPoses->rig,swordPoses->catalog.entries()[frame->clip].pose,swordPoses->toolIndex,phase,std::max(0.,end-.05),end,1,0,identity,collisionPoseScratch,sweepScratch);
-       if(ok&&sweepScratch.count&&!sweepReported){sweepReported=true;logger().info("Epic Fight: source sword sweep sampled; world transform and damage not connected");}
+       if(ok&&sweepScratch.count&&!sweepReported){sweepReported=true;logger().info("Epic Fight: source sword sweep sampled; damage not connected");}
+       if(worldProbe&&currentWorld&&sweepScratch.count){
+        auto begin=std::max(0.,end-.05);
+        auto at=[&](float t)->std::optional<epic::pose::Matrix>{
+         auto p=epic::worldsword::interpolate(oldWorld.value_or(*currentWorld),*currentWorld,std::clamp((static_cast<double>(t)-begin)/.05,0.,1.));
+         return p?epic::worldsword::modelToWorld(*p):std::nullopt;
+        };
+        if(epic::sweep::collect(swordPoses->rig,swordPoses->catalog.entries()[frame->clip].pose,swordPoses->toolIndex,phase,begin,end,1,0,at,collisionPoseScratch,sweepScratch)){
+         auto query=[&](epic::collision::Box b,std::span<epic::collision::Target> out){return queryLocalActors(*this,{id,dim},b,out);};
+         epic::worldsword::querySweep(sweepScratch.view(),id,worldLedger,128,query,[&](auto target){
+          logger().info("EPIC_SWORD_WORLD_CONTACT clip={} target={} (geometry only; no damage)",frame->clip,target);return true;
+         });
+        }
+       }
      }
    }else{renderMailbox.clear();}
  }catch(...){previous={};std::lock_guard lock(previewMutex);previewClock.clear();renderMailbox.clear();}
@@ -147,7 +213,7 @@ LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&
     bool started=previewClock.swing({static_cast<std::uint64_t>(getRuntimeID().rawID),static_cast<int>(getDimensionId())},sequence,swordPoses->catalog,special);
     // A vanilla swing rejected by the source recovery gate must not
     // interrupt an ongoing preview pose; clearing eligibility still cancels.
-    if(started||!previewClock.active())renderMailbox.clear();
+    if(started||!previewClock.active()){renderMailbox.clear();worldLedger.reset();previousWorldPose.reset();previousWorldIdentity={};}
    }
  }catch(...){}
  return result;
@@ -424,12 +490,13 @@ class Mod{
         logger().warn("Epic Fight: opt-in experimental local rotation preview enabled");
        }catch(std::exception const& e){logger().warn("Epic Fight: calibration rejected: {}",e.what());}
      }
+     worldProbe=std::filesystem::exists(file.parent_path()/L"world-hitbox-probe.flag");
      bool automatic=!std::filesystem::exists(profilePath)&&!std::filesystem::exists(file.parent_path()/L"disable-sword-preview.flag");
      {std::lock_guard lock(previewMutex);calibration=std::move(profile);autoPreview=automatic;writtenClips.fill(false);swordPoses=std::move(candidate);previewClock.clear();renderMailbox.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}
      logger().info("Epic Fight: original biped clips bound; experimental automatic stock-rig basic attack rendering available unless disabled");
    }catch(std::exception const& e){logger().warn("Epic Fight: local armature cache rejected: {}",e.what());}
  }
- void clearAssets(){{std::lock_guard lock(previewMutex);swordPoses.reset();calibration.reset();autoPreview=false;writtenClips.fill(false);previewClock.clear();renderMailbox.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}assets.reset();}
+ void clearAssets(){{std::lock_guard lock(previewMutex);worldProbe=false;worldLedger.reset();previousWorldPose.reset();previousWorldIdentity={};swordPoses.reset();calibration.reset();autoPreview=false;writtenClips.fill(false);previewClock.clear();renderMailbox.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}assets.reset();}
  static inline int moduleAnchor=0;
  void loadAssets(){
    // Resolve alongside this DLL, never from the process working directory.
