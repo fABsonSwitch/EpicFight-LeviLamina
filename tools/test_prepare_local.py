@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as tmp:
     out=root/'prepared'
     with patch.object(package.convert,'convert',fake_convert):
         assert package.prepare(root/'reference.jar',mod,out).samefile(out)
-        assert sorted(p.name for p in (out/'resources').iterdir())==['animations.efac','armatures.efrg','upstream-notices.json']
+        assert sorted(p.name for p in (out/'resources').iterdir())==['animations.efac','armatures.efrg','mob-calibration.flag','upstream-notices.json']
         assert not (mod/'resources').exists()
         assert 'Not a playable' in (out/'STATUS.txt').read_text()
         try:

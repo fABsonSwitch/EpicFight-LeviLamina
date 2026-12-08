@@ -10,6 +10,8 @@
 #include "sword_sweep.hpp"
 #include "render_snapshot.hpp"
 #include "rotation_adapter.hpp"
+#include "mob_calibration.hpp"
+#include "mc/world/actor/animation/ActorSkeletalAnimationPlayer.h"
 #include "mc/world/actor/animation/BoneOrientationTransform.h"
 #include "mc/world/item/ItemStack.h"
 #include "mc/world/gamemode/GameMode.h"
@@ -37,7 +39,10 @@
 namespace epic_native {
 static std::atomic<bool> enabled{false};
 static std::atomic<unsigned> generation{0};
-static std::atomic<bool> renderObserved{false};
+static std::atomic<bool> renderObserved{false},mobCapture{false};
+static std::mutex mobMutex;
+static epic::mobcal::Budget mobBudget;
+static thread_local unsigned controllerDepth=0;
 // Diagnostic only: accepted swings are not synonymous with raw attack intent.
 // Keep no actor pointers across callbacks and do not send or suppress packets.
 static std::atomic<std::uint64_t> acceptedSwings{0},acceptedTargetAttacks{0};
@@ -141,18 +146,61 @@ LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&
 // Vec3[3] semantic order and target bind basis need live calibration.
 // The controller may also be nested or layered.
 using BoneMap=std::unordered_map<::SkeletalHierarchyIndex,std::vector<::BoneOrientation>>;
+static void captureMob(::Actor const& actor,BoneMap const& dest){
+ if(!mobCapture.load(std::memory_order_relaxed)||dest.empty())return;
+ auto index=epic::mobcal::index(actor.getTypeName());
+ if(!index)return;
+ std::size_t total=0;
+ for(auto const& [key,bones]:dest){(void)key;total+=bones.size();}
+ if(!total||total>128||dest.size()>8)return;
+ std::unique_lock lock(mobMutex,std::try_to_lock);
+ if(!lock.owns_lock()||!enabled.load()||!mobCapture.load())return;
+ auto sample=mobBudget.take(*index,std::chrono::steady_clock::now());if(!sample)return;
+ auto type=epic::mobcal::name(*index);
+ logger().info("EPIC_MOB_BEGIN type={} sample={} hierarchies={} bones={}",type,*sample,dest.size(),total);
+ for(auto const& [key,bones]:dest){
+  auto hierarchy=static_cast<int>(key);
+  logger().info("EPIC_MOB_HIERARCHY type={} sample={} hierarchy={} bones={}",type,*sample,hierarchy,bones.size());
+  for(std::size_t i=0;i<bones.size();++i){
+   auto const& b=bones[i];
+   static_assert(sizeof(::BoneOrientationTransform)==9*sizeof(float));
+   std::array<float,9> c{},r{};std::array<float,3> pivot{};
+   std::memcpy(c.data(),std::addressof(*b.mTransform),sizeof(c));
+   std::memcpy(r.data(),std::addressof(*b.mDefaultTransform),sizeof(r));
+   static_assert(sizeof(::Vec3)==3*sizeof(float));
+   std::memcpy(pivot.data(),std::addressof(*b.mPivot),sizeof(pivot));
+   logger().info("EPIC_MOB_BONE type={} sample={} hierarchy={} index={} name={} parentHierarchy={} parent={} pivot=[{},{},{}] rawCurrent=[{},{},{};{},{},{};{},{},{}] rawRest=[{},{},{};{},{},{};{},{},{}]",
+     type,*sample,hierarchy,i,(*b.mName).getString(),static_cast<int>(b.mParentSkeletalHierarchyIndex),b.mParentBoneIndex,
+     pivot[0],pivot[1],pivot[2],c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7],c[8],
+     r[0],r[1],r[2],r[3],r[4],r[5],r[6],r[7],r[8]);
+  }
+ }
+ logger().info("EPIC_MOB_END type={} sample={}",type,*sample);
+}
+// Optional fallback for entities using skeletal clips without a controller.
+// Capture only; do not apply any Epic Fight poses to mobs.
+LL_TYPE_INSTANCE_HOOK(SkeletalPose,ll::memory::HookPriority::Normal,ActorSkeletalAnimationPlayer,&ActorSkeletalAnimationPlayer::$applyToPose,void,
+ ::ApplyAnimationContext const& context,::RenderParams& params,BoneMap& dest,float weight){
+ origin(context,params,dest,weight);
+ if(controllerDepth||!enabled.load()||!mobCapture.load())return;
+ try{
+  auto* actor=params.mActor;
+  if(actor&&actor->hasRuntimeID()&&actor->isAlive()&&std::isfinite(weight)&&weight>0)captureMob(*actor,dest);
+ }catch(...){}
+}
+
 LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnimationControllerPlayer,&ActorAnimationControllerPlayer::$applyToPose,void,
  ::ApplyAnimationContext const& context,::RenderParams& params,BoneMap& dest,float weight){
- static thread_local unsigned depth=0;
- struct Depth{unsigned& d;explicit Depth(unsigned& v):d(v){++d;}~Depth(){--d;}} guard(depth);
+ struct Depth{unsigned& d;explicit Depth(unsigned& v):d(v){++d;}~Depth(){--d;}} guard(controllerDepth);
  origin(context,params,dest,weight);
- if(depth!=1||!enabled.load(std::memory_order_acquire))return;
+ if(controllerDepth!=1||!enabled.load(std::memory_order_acquire))return;
  try{
    // TypedStorage aliases scalar/pointer types directly; only class storage
    // uses operator*. Check the raw actor pointer before dereferencing.
    static_assert(std::is_same_v<decltype(params.mActor),::Actor*>);
    auto* actor=params.mActor;
    if(!actor||!actor->hasRuntimeID()||!actor->isAlive()||!std::isfinite(weight)||weight<=0)return;
+   captureMob(*actor,dest);
    epic::preview::Identity id{static_cast<std::uint64_t>(actor->getRuntimeID().rawID),static_cast<int>(actor->getDimensionId())};
    static thread_local epic::render::Frame frame;
    if(!renderMailbox.read(id,generation.load(),std::chrono::steady_clock::now(),frame))return;
@@ -220,7 +268,7 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
  }catch(...){}
 }
 class Mod{
- bool tickInstalled=false,swingInstalled=false,attackInstalled=false,poseInstalled=false;
+ bool tickInstalled=false,swingInstalled=false,attackInstalled=false,poseInstalled=false,skeletalInstalled=false;
  std::unique_ptr<epic::cache::IndexedLibrary> assets;
  void loadSwordPoses(std::filesystem::path const& file){
    try{
@@ -266,6 +314,8 @@ class Mod{
    wchar_t path[32768];auto n=GetModuleFileNameW(dll,path,32768);
    if(!n||n>=32768){logger().warn("Epic Fight DLL path unavailable");return;}
    auto file=std::filesystem::path(path).parent_path()/L"resources"/L"animations.efac";
+   {std::lock_guard lock(mobMutex);mobBudget.reset();mobCapture=std::filesystem::exists(file.parent_path()/L"mob-calibration.flag");}
+   if(mobCapture.load())logger().info("EPIC_MOB_CAPTURE enabled: up to three samples per supported type");
    try{
      if(!std::filesystem::exists(file)){logger().info("Epic Fight: no local animation cache installed; observer only");return;}
      auto decoded=epic::cache::load(file);
@@ -282,7 +332,7 @@ public:
  bool load(){logger().info("EpicFight native SDK observer 0.0.2; gameplay integration not enabled");return true;}
  bool enable(){
    if(tickInstalled&&swingInstalled&&attackInstalled&&poseInstalled)return true;
-   if(tickInstalled||swingInstalled||attackInstalled||poseInstalled){logger().warn("Epic Fight: partial hook state; disable before retrying");return false;}
+   if(tickInstalled||swingInstalled||attackInstalled||poseInstalled||skeletalInstalled){logger().warn("Epic Fight: partial hook state; disable before retrying");return false;}
    try{
       if(!versionOK()){logger().warn("Unsupported runtime; no hooks installed");return true;}
       loadAssets();
@@ -293,11 +343,18 @@ public:
       if(TargetAttack::hook(true)!=0){logger().error("GameMode targeted attack hook unavailable; reverting observer");if(!disable())logger().error("Epic Fight: hook rollback incomplete");return false;}
       attackInstalled=true;
       if(ControllerPose::hook(true)!=0){logger().error("Controller pose hook unavailable; reverting observer");if(!disable())logger().error("Epic Fight: hook rollback incomplete");return false;}
-      poseInstalled=true;renderObserved.store(false);acceptedSwings.store(0);acceptedTargetAttacks.store(0);generation.fetch_add(1);enabled=true;return true;
+      poseInstalled=true;
+      if(mobCapture.load()){
+       if(SkeletalPose::hook(true)==0)skeletalInstalled=true;
+       else logger().warn("Epic Fight: optional skeletal capture hook unavailable; controller capture remains enabled");
+      }
+      renderObserved.store(false);acceptedSwings.store(0);acceptedTargetAttacks.store(0);generation.fetch_add(1);enabled=true;return true;
    }catch(...){disable();return false;}
  }
  bool disable(){
-   enabled=false;generation.fetch_add(1);bool ok=true;
+   enabled=false;mobCapture=false;generation.fetch_add(1);bool ok=true;
+   if(skeletalInstalled){if(SkeletalPose::unhook(true))skeletalInstalled=false;else ok=false;}
+   {std::lock_guard lock(mobMutex);mobBudget.reset();}
    if(poseInstalled){if(ControllerPose::unhook(true))poseInstalled=false;else ok=false;}
    if(attackInstalled){if(TargetAttack::unhook(true))attackInstalled=false;else ok=false;}
    if(swingInstalled){if(PlayerSwing::unhook(true))swingInstalled=false;else ok=false;}

@@ -1,14 +1,25 @@
-# Epic Fight Bedrock diagnostic test kit
-This is not a playable port. For the exact pinned runtime Minecraft Bedrock 1.26.60.5 and LeviLamina 26.60.13, Windows x64 only.
-
-1. Extract the test kit ZIP.
-2. Place your authorized original epic-fight-20.15.2-mc1.20.1-forge.jar beside START-HERE.md. Install Python 3.10+ if necessary.
-3. Open PowerShell in the extracted test kit and run:
+# Epic Fight Bedrock player + mob calibration kit
+Read-only diagnostic, not a playable port. Requires Bedrock 1.26.60.5, LeviLamina 26.60.13, Windows x64.
+## Install
+1. Download the test kit artifact and extract the ZIP.
+2. Place epic-fight-20.15.2-mc1.20.1-forge.jar beside START-HERE.md. Install Python 3.10+ if necessary.
+3. Open PowerShell in the extracted folder and run:
    ```powershell
    python tools/prepare_local.py epic-fight-20.15.2-mc1.20.1-forge.jar native EpicFightLeviLamina
    ```
-   The output is a new EpicFightLeviLamina folder containing manifest, DLL, and locally generated animation/armature caches and notices. No profile is generated automatically.
-4. Copy that entire folder into the mod directory of the matching LeviLauncher instance. Keep other copies of this mod disabled or removed. Use a disposable world.
-5. Launch, enter third person, hold a vanilla sword, and swing in air and at a mob. Capture latest.log and any crash log. Look for source joint lines, accepted swing, source pose, and controller pose callback plus target bone rawCurrent/rawRest.
-6. Send the log for calibration. The first run is read-only by default; visual Epic Fight animation playback is not expected. Do not invent a calibration file or upload the locally generated source caches publicly.
-If the mod doesn't load, send the log rather than enabling additional experimental changes. Remove the mod folder to revert.
+4. Copy the generated EpicFightLeviLamina folder into the matching LeviLauncher mods folder. Remove older copies. It contains mob-calibration.flag and both caches. No rotation profile is generated; do not create one yet.
+5. Use a fresh disposable world with cheats on, Normal difficulty, Creative mode and third person. Temporarily disable animation-changing packs/mods to measure the stock rig; keep a backup of your normal configuration.
+## Player
+- Equip a vanilla diamond sword, swing at air, then swing at a zombie.
+- Switch between first and third person. Return to third person for mobs.
+## Mobs
+Spawn one at a time with spawn eggs or /summon; keep each in view for at least four seconds, then remove it. Where safe, watch it move/attack as well. Captures are capped at three samples per type each launch, and may miss some animations. The mod does not force an attack or modify mobs.
+- Zombie, husk, drowned
+- Skeleton, stray, bogged, wither skeleton
+- Enderman, creeper, spider, cave spider, iron golem
+- Pillager, vindicator, evoker (Bedrock evocation_illager), ravager, vex, witch
+- Piglin, piglin brute, zombified piglin (Bedrock zombie_pigman), hoglin, zoglin (test Nether mobs in Nether)
+- Wither (test far away from builds, in a disposable world)
+- Ender Dragon (separate disposable End world, or the same world's End; observe from a safe distance)
+## Send results
+Close Minecraft, send latest.log plus any rotated log and crash log if present. Look for EPIC_MOB_BEGIN, EPIC_MOB_BONE, EPIC_MOB_END and the existing player source pose/controller logs. Note any mob that wasn't available or did not appear in logs. Only logs are needed; do not upload the locally generated assets. If the game crashes, send the crash log and remove the mod. Removing resources/mob-calibration.flag disables mob sampling on restart. No visible Epic Fight animations or combat changes expected in this test.

@@ -40,6 +40,7 @@ def prepare(jar,mod,out):
         resources.mkdir()
         for name in ('animations.efac','armatures.efrg','upstream-notices.json'):
             shutil.copy2(converted/name,resources/name)
+        (resources/'mob-calibration.flag').write_text('Read-only mob calibration enabled for this test kit.\n',encoding='utf-8')
         (staged/'STATUS.txt').write_text(
             'LOCAL DIAGNOSTIC ONLY. Not a playable Epic Fight release.\n'
             'Original source animation caches generated locally. Do not redistribute outside permission scope.\n'
