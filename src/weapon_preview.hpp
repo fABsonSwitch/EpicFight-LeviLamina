@@ -42,11 +42,28 @@ public:
    if(ok)sequences_.push_back(s);
   }
  }
- Sequence const* select(std::string_view item)const{
-  auto f=weapons::classify(item);
-  auto style=weapons::style(f,weapons::Family::unknown);
-  for(auto const& s:sequences_)if(s.family==f&&s.style==style)return &s;
+ Sequence const* select(weapons::Family family,weapons::Style style)const{
+  for(auto const& s:sequences_)if(s.family==family&&s.style==style)return &s;
   return nullptr;
+ }
+ Sequence const* select(std::string_view item,std::string_view offhand={},weapons::StyleContext context={})const{
+  auto f=weapons::classify(item);
+  return select(f,weapons::style(f,weapons::classify(offhand),context));
+ }
+ enum class AttackEvent {dash,air,mount};
+ std::optional<unsigned> attack(weapons::Family family,weapons::Style style,AttackEvent event)const{
+  auto c=weapons::combo(family,event==AttackEvent::mount?weapons::Style::MOUNT:style);
+  if(!c)return {};
+  auto path=event==AttackEvent::dash?c->dash:event==AttackEvent::air?c->air:c->mount;
+  if(path.empty())return {};
+  auto id=find(path);if(!id||entries_[*id].duration<=0)return {};
+  return id;
+ }
+ // Only exact registered event and variant. Missing data stays vanilla.
+ std::optional<unsigned> motion(weapons::Family family,weapons::Style style,std::string_view event,unsigned variant=0)const{
+  auto m=weapons::motion(family,style,event);
+  if(!m||variant>=m->count)return {};
+  return find(m->variants[variant]);
  }
 };
 class Clock {
