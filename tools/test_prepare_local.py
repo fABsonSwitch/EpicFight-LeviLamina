@@ -21,6 +21,11 @@ with tempfile.TemporaryDirectory() as tmp:
         assert sorted(p.name for p in (out/'resources').iterdir())==['animations.efac','armatures.efrg','mob-calibration.flag','upstream-notices.json']
         assert not (mod/'resources').exists()
         assert 'Not a playable' in (out/'STATUS.txt').read_text()
+        combat=root/'combat'
+        assert package.prepare(root/'reference.jar',mod,combat,experimental_host_sword=True).samefile(combat)
+        assert sorted(p.name for p in (combat/'resources').iterdir())==['animations.efac','armatures.efrg','experimental-host-sword.flag','upstream-notices.json']
+        assert 'Live gameplay unverified' in (combat/'STATUS.txt').read_text()
+        assert not (mod/'resources').exists()
         try:
             package.prepare(root/'reference.jar',mod,out)
             raise AssertionError('overwriting output permitted')

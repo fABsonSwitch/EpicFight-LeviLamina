@@ -17,6 +17,11 @@ struct Frame {
 // pointers, allocation, or blocking wait in the consumer. A contended
 // read falls back to vanilla for that frame. Actor/world identity and
 // lifecycle generation must be checked against the actual render context.
+inline std::optional<double> duration(preview::Frame const& f){
+ if(f.duration!=0){if(f.clip>=cache::maxClips||!std::isfinite(f.duration)||f.duration<=0||f.duration>60)return {};return f.duration;}
+ if(f.clip>=reference::sword.size())return {};
+ return reference::sword[f.clip].duration;
+}
 class Mailbox{
  mutable std::mutex mutex_;
  Frame frame_;
@@ -27,9 +32,10 @@ public:
               std::span<const pose::Matrix> skin,Time now){
   std::lock_guard lock(mutex_);
   valid_=false;
-  if(!id.actor||!generation||clip.clip>=reference::sword.size()||
+  auto length=duration(clip);
+  if(!id.actor||!generation||!length||
      !std::isfinite(clip.seconds)||clip.seconds<0||
-     clip.seconds>reference::sword[clip.clip].duration+1e-6||
+     clip.seconds>*length+1e-6||
      skin.empty()||skin.size()>rig::maxJoints)return false;
   for(auto const& m:skin)if(!source::affine(m))return false;
   frame_.id=id;frame_.generation=generation;frame_.clip=clip;frame_.published=now;frame_.count=skin.size();
@@ -47,11 +53,12 @@ public:
 // the latest authoritative preview sample. Stale frames fall back to stock.
 // Collision uses its separate tick-time sweep, not this visual clock.
 inline std::optional<float> renderTime(Frame const& f,Time now){
- if(f.clip.clip>=reference::sword.size()||!std::isfinite(f.clip.seconds)||f.clip.seconds<0||
-    f.clip.seconds>reference::sword[f.clip.clip].duration+1e-6||
+ auto length=duration(f.clip);
+ if(!length||!std::isfinite(f.clip.seconds)||f.clip.seconds<0||
+    f.clip.seconds>*length+1e-6||
     now<f.published||now-f.published>std::chrono::milliseconds(100))return {};
  double partial=std::clamp(std::chrono::duration<double>(now-f.published).count(),0.,.05);
- return static_cast<float>(std::min(reference::sword[f.clip.clip].duration,static_cast<double>(f.clip.seconds)+partial));
+ return static_cast<float>(std::min(*length,static_cast<double>(f.clip.seconds)+partial));
 }
 inline bool sampleFrame(Frame const& f,Time now,rig::Rig const& r,rig::BoundClip const& clip,rig::Sample& scratch){
  auto t=renderTime(f,now);

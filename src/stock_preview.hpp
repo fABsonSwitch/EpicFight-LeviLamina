@@ -109,4 +109,107 @@ inline bool restCompatible(std::span<const adapter::Bone> bones){
  }
  return true;
 }
+// Animation-pack interoperability: only write the calibrated humanoid
+// channels. Extra facial, cosmetic, clothing or accessory joints are
+// retained as stock animation channels. Require actual resolved topology;
+// no inferred parent for any unknown bone and no arbitrary joint aliases.
+inline std::optional<adapter::Profile> makeCompatible(std::span<const adapter::Bone> target,rig::Rig const& source){
+ auto n=target.size();
+ if(n<10||n>hierarchy::maxBones||source.name!="entity/biped")return {};
+ hierarchy::Parents order{},inverse{};inverse.fill(-1);
+ for(std::size_t i=0;i<n;++i){
+  auto const& b=target[i];
+  if(b.name.empty()||b.parent< -1||b.parent>=static_cast<int>(n)||b.parent==static_cast<int>(i))return {};
+  if((b.parent==-1)!=(b.name=="root"))return {};
+  for(std::size_t j=0;j<i;++j)if(target[j].name==b.name)return {};
+ }
+ auto find=[&](std::string_view name)->int{
+  for(std::size_t i=0;i<n;++i)if(target[i].name==name)return static_cast<int>(i);
+  return -1;
+ };
+ // Every mapped core channel must have the measured stock rest transform
+ // and direct parent; extra joints must not interpose in these chains.
+ for(auto const& m:mapping)if(!m.source.empty()){
+  auto i=find(m.target);if(i<0)return {};
+  auto e=std::find_if(stockEdges.begin(),stockEdges.end(),[&](auto const& v){return v.name==m.target;});
+  if(e==stockEdges.end())return {};
+  auto const& b=target[static_cast<std::size_t>(i)];
+  auto parent=e->parent.empty()?-1:find(e->parent);
+  if((!e->parent.empty()&&parent<0)||b.parent!=parent)return {};
+  for(unsigned j=0;j<9;++j){
+   auto expected=j<3?e->translation[j]:(j<6?0.f:1.f);
+   if(!std::isfinite(b.rest[j])||std::abs(b.rest[j]-expected)>.001f)return {};
+   if(!std::isfinite(b.current[j])||(j>=6&&std::abs(b.current[j]-1)>.001f))return {};
+  }
+ }
+ adapter::Profile p;p.slot=1;p.radiansPerUnit=std::numbers::pi/180.;p.basis.m[0]=-1;
+ for(std::size_t j=0;j<n;++j){
+  int found=-1;
+  for(std::size_t i=0;i<n;++i)if(inverse[i]<0&&(target[i].parent<0||inverse[static_cast<std::size_t>(target[i].parent)]>=0)){found=static_cast<int>(i);break;}
+  if(found<0)return {};
+  auto i=static_cast<std::size_t>(found);inverse[i]=static_cast<int>(j);order[j]=found;
+  auto const& b=target[i];int joint=-1;
+  auto m=std::find_if(mapping.begin(),mapping.end(),[&](auto const& v){return v.target==b.name;});
+  if(m!=mapping.end()&&!m->source.empty()){
+   auto it=std::find_if(source.joints.begin(),source.joints.end(),[&](auto const& v){return v.name==m->source;});
+   if(it==source.joints.end()||it->sourceId>=source.joints.size())return {};
+   joint=static_cast<int>(it->sourceId);
+  }
+  p.bones.push_back({std::string(b.name),b.parent<0?-1:inverse[static_cast<std::size_t>(b.parent)],joint});
+ }
+ return p;
+}
+inline bool compatibleRest(adapter::Profile const& p,std::span<const adapter::Bone> bones){
+ if(p.bones.size()!=bones.size())return false;
+ for(std::size_t i=0;i<bones.size();++i){
+  auto const& b=bones[i];
+  for(auto v:b.rest)if(!std::isfinite(v))return false;
+  for(auto v:b.current)if(!std::isfinite(v))return false;
+  if(p.bones[i].source<0)continue;
+  for(unsigned j=3;j<6;++j)if(std::abs(b.rest[j])>.001f)return false;
+  for(unsigned j=6;j<9;++j)if(std::abs(b.rest[j]-1)>.001f||std::abs(b.current[j]-1)>.001f)return false;
+ }
+ return true;
+}
+
+// Single-entry per-render-thread profile cache. Own names and rest data;
+// never retain actor/model pointers or string_views into engine storage.
+// Revalidate exact topology and bind transforms on every hit.
+class ProfileCache{
+ struct BoneKey{std::string name;int parent{};std::array<float,9> rest{};};
+ std::vector<BoneKey> keys_;
+ std::optional<adapter::Profile> profile_;
+ hierarchy::Parents order_{};
+ unsigned generation_{};
+public:
+ void clear(){keys_.clear();profile_.reset();generation_=0;}
+ adapter::Profile const* get(std::span<const adapter::Bone> target,rig::Rig const& source,unsigned generation,hierarchy::Parents& order){
+  if(!generation||target.empty()||target.size()>hierarchy::maxBones){clear();return nullptr;}
+  bool same=generation==generation_&&keys_.size()==target.size();
+  if(same)for(std::size_t i=0;i<target.size();++i){
+   auto const& b=target[i];auto const& k=keys_[i];
+   if(b.name!=k.name||b.parent!=k.parent||b.rest!=k.rest){same=false;break;}
+  }
+  if(!same){
+   clear();
+   auto candidate=makeCompatible(target,source);
+   if(!candidate)return nullptr;
+   std::array<hierarchy::Bone,hierarchy::maxBones> actual{},mapped{};
+   for(std::size_t i=0;i<target.size();++i){actual[i]={target[i].name,target[i].parent};mapped[i]={candidate->bones[i].name,candidate->bones[i].parent};}
+   if(!hierarchy::order({actual.data(),target.size()},{mapped.data(),target.size()},order_))return nullptr;
+   keys_.reserve(target.size());
+   for(auto const& b:target)keys_.push_back({std::string(b.name),b.parent,b.rest});
+   profile_=std::move(candidate);generation_=generation;
+  }
+  if(!profile_)return nullptr;
+  // Current pose is intentionally not cached, including dynamic scale.
+  for(std::size_t i=0;i<target.size();++i){
+   auto const& b=target[static_cast<std::size_t>(order_[i])];
+   for(float v:b.current)if(!std::isfinite(v))return nullptr;
+   if(profile_->bones[i].source>=0)for(unsigned j=6;j<9;++j)if(std::abs(b.current[j]-1)>.001f)return nullptr;
+  }
+  order=order_;return &*profile_;
+ }
+};
+
 }

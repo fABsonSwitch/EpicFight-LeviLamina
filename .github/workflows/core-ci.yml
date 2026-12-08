@@ -107,31 +107,32 @@ jobs:
             }
           }
           if ($seen.Count -eq 0) { Write-Warning 'No installed SDK declarations found; native hook signatures remain unverified.' }
-      - name: Inspect native SDK observer (not playable)
+      - name: Inspect experimental native sword combat candidate
         shell: pwsh
         run: |
           $dll = Get-ChildItem bin/EpicFightLeviLamina -Filter *.dll -Recurse | Select-Object -First 1
           if (!$dll) { throw 'Native DLL missing' }
           if (!(Test-Path bin/EpicFightLeviLamina/manifest.json)) { throw 'Manifest missing' }
-          'EXPERIMENTAL LOCAL SWORD POSE PREVIEW. Actual on-screen playback unverified; vanilla damage and multiplayer unchanged. Not a full playable release.' | Set-Content bin/EpicFightLeviLamina/STATUS.txt
+          'EXPERIMENTAL SWORD COMBAT CANDIDATE. Local authorized asset conversion required. Host targeted damage is opt-in. Actual gameplay and multiplayer unverified.' | Set-Content bin/EpicFightLeviLamina/STATUS.txt
           Get-FileHash $dll.FullName -Algorithm SHA256
-      - name: Assemble local Bedrock diagnostic kit
+      - name: Assemble local Bedrock sword combat test kit
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path test-kit/tools -Force | Out-Null
           Copy-Item bin/EpicFightLeviLamina test-kit/native -Recurse
           Copy-Item tools/convert.py,tools/rig_cache.py,tools/prepare_local.py,tools/calibrate_player.py test-kit/tools/
-          Copy-Item docs/bedrock-test.md test-kit/START-HERE.md
-          'EXPERIMENTAL SWORD POSE PREVIEW. Local JAR conversion required; stock rig validated before writes. Visual verification pending. No custom damage or multiplayer.' | Set-Content test-kit/native/STATUS.txt
+          Copy-Item docs/sword-combat-quickstart.md test-kit/START-HERE.md
+          Copy-Item docs/bedrock-test.md test-kit/DEVELOPMENT-NOTES.md
+          'EXPERIMENTAL SWORD COMBAT CANDIDATE. Run prepare_local.py with --experimental-host-sword to enable targeted host damage. Disposable worlds only. Gameplay unverified.' | Set-Content test-kit/native/STATUS.txt
           if (!(Test-Path test-kit/native/manifest.json)) { throw 'Missing native manifest in test kit' }
           if (Get-ChildItem test-kit -Recurse -File | Where-Object { $_.Extension -in @('.jar','.efac','.efrg') }) { throw 'Unexpected source assets in public test kit' }
       - uses: actions/upload-artifact@v4
         with:
-          name: EpicFight-Bedrock-TEST-KIT-NOT-PLAYABLE
+          name: EpicFight-Bedrock-EXPERIMENTAL-SWORD-COMBAT-TEST-KIT
           path: test-kit/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: EpicFight-native-SDK-observer-NOT-PLAYABLE
+          name: EpicFight-native-EXPERIMENTAL-SWORD-COMBAT
           path: bin/EpicFightLeviLamina/
           if-no-files-found: error

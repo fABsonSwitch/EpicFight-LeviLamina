@@ -1,4 +1,6 @@
 #include "host_sword.hpp"
+#include "world_sword.hpp"
+#include "targeted_sword.hpp"
 #include <cassert>
 using namespace epic;
 int main(){
@@ -33,4 +35,53 @@ int main(){
  assert(!host.tickDamage(18,e,99,r,clips,1,1,world,query,damage));
  e.sleeping=true;host.advance(19,e);assert(!host.tickDamage(19,e,99,r,clips,1,1,world,query,damage));
  assert(calls==4&&!host.battle());
+
+ // Reference world conversion: at yaw zero the source forward -Z
+ // becomes world +Z; yaw 90 faces -X, and origin is at the feet.
+ auto m=worldsword::modelToWorld({{10,64,20},0});assert(m);
+ auto p=pose::transformPoint(*m,{0,1,-1});assert(p.x==10&&p.y==65&&p.z==21);
+ m=worldsword::modelToWorld({{10,64,20},90});assert(m);
+ p=pose::transformPoint(*m,{0,1,-1});assert(std::abs(p.x-9)<1e-7&&std::abs(p.z-20)<1e-7);
+ auto mid=worldsword::interpolate({{0,64,0},179},{{2,64,0},-179},.5);
+ assert(mid&&mid->feet.x==1&&std::abs(mid->yawDegrees-180)<1e-7);
+ assert(!worldsword::interpolate({{0,0,0},0},{{10,0,0},0},.5));
+ assert(!worldsword::bounds({1,0,0},{0,1,1}));
+ auto b=worldsword::bounds({0,0,0},{2,2,2});assert(b&&b->half.x==1&&b->center.y==1);
+ collision::StrikeLedger ledger;unsigned contacts=0;
+ std::array<collision::OBB,1> boxes{collision::swordBox({})};
+ auto worldQuery=[](collision::Box,std::span<collision::Target> out)->std::optional<std::size_t>{
+  out[0]={99,{{0,0,0},{1,1,1}}};
+  out[1]={1,{{0,0,0},{.1,.1,.1}}};
+  out[2]=out[1];out[3]={2,{{100,0,0},{.1,.1,.1}}};return 4;
+ };
+ auto contact=[&](auto id){assert(id==1);++contacts;return true;};
+ assert(worldsword::querySweep(boxes,99,ledger,2,worldQuery,contact));
+ assert(worldsword::querySweep(boxes,99,ledger,2,worldQuery,contact));
+ assert(contacts==1);
+
+ // Host attack request is deferred to source contact time and consumed
+ // once, independently of the native result. No duplicate vanilla replay.
+ rig::Sample scratchForTest;sweep::Samples boxesForTest;
+ targetedsword::State state;preview::Identity attacker{99,0};
+ worldsword::ActorPose at{{0,0,0},0};
+ auto request=[&](std::uint64_t id=1){return targetedsword::Request{attacker,id,"minecraft:iron_sword",at};};
+ assert(state.begin(request()));assert(!state.begin(request(2)));
+ auto contact1=state.tick(attacker,"minecraft:iron_sword",at);assert(contact1&&contact1->clip==0&&contact1->target==1);
+ assert(targetedsword::touches(*contact1,r,clips[0],1,{{-.5,0,.35},{1,1,1}},scratchForTest,boxesForTest));
+ assert(state.consume(*contact1));assert(!state.consume(*contact1));assert(!state.tick(attacker,"minecraft:iron_sword",at));
+ for(int i=2;i<8;++i)assert(!state.tick(attacker,"minecraft:iron_sword",at));
+ assert(state.begin(request(2)));assert(!state.tick(attacker,"minecraft:iron_sword",at));
+ auto contact2=state.tick(attacker,"minecraft:iron_sword",at);assert(contact2&&contact2->clip==1&&contact2->target==2);
+ assert(!state.consume(*contact1));
+ assert(!targetedsword::touches(*contact2,r,clips[1],1,{{100,0,100},{.1,.1,.1}},scratchForTest,boxesForTest));
+ assert(!state.tick(attacker,"minecraft:diamond_sword",at));
+ assert(!state.consume(*contact2));
+ assert(!state.pending());assert(state.begin(request(2)));
+ auto newContact=state.tick(attacker,"minecraft:iron_sword",at);assert(newContact&&newContact->clip==0);
+ auto finalContact=state.tick(attacker,"minecraft:iron_sword",at);assert(finalContact&&!state.pending());
+ assert(!state.consume(*newContact));assert(state.consume(*finalContact));assert(!state.consume(*finalContact));
+ assert(!state.tick({99,1},"minecraft:iron_sword",at));
+ assert(state.begin(request(3)));
+ assert(!state.tick(attacker,"minecraft:iron_sword",{{100,0,0},0}));
+ assert(!state.pending());
 }
