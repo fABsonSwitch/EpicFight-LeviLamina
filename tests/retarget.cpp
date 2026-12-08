@@ -28,7 +28,7 @@ int main(){
  assert(retarget::evaluate(map,stock,sourceSkin,reflected,owned,out));assert(near(out.local[0].m[4],-1));
  auto saved=out.local[0].m;
  // Unsupported source shear or non-orthogonal basis leaves previous output intact.
- sourceSkin[0].m[1]=.4;assert(!retarget::evaluate(map,stock,sourceSkin,{},owned,out));assert(out.local[0].m==saved);
+ sourceSkin[0].m[0]=.4;assert(!retarget::evaluate(map,stock,sourceSkin,{},owned,out));assert(out.local[0].m==saved);
  sourceSkin[0]=quarter;reflected.m[3]=2;assert(!retarget::evaluate(map,stock,sourceSkin,reflected,owned,out));
  map[1].parent=2;assert(!retarget::evaluate(map,stock,sourceSkin,{},owned,out));
 }
