@@ -11,6 +11,9 @@
 #include "render_snapshot.hpp"
 #include "rotation_adapter.hpp"
 #include "mob_calibration.hpp"
+#include "hierarchy.hpp"
+#include "mc/client/model/models/SkeletalHierarchy.h"
+#include "mc/client/model/models/SkeletalHierarchyBone.h"
 #include "mc/world/actor/animation/ActorSkeletalAnimationPlayer.h"
 #include "mc/world/actor/animation/BoneOrientationTransform.h"
 #include "mc/world/item/ItemStack.h"
@@ -146,6 +149,28 @@ LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&
 // Vec3[3] semantic order and target bind basis need live calibration.
 // The controller may also be nested or layered.
 using BoneMap=std::unordered_map<::SkeletalHierarchyIndex,std::vector<::BoneOrientation>>;
+// Registry contains static geometry topology even when animation pose entries
+// have not resolved parent links. Access only within the engine callback;
+// validate the registry index, unique names, count and every available edge.
+static bool resolveParents(::SkeletalHierarchyIndex key,std::vector<::BoneOrientation> const& bones,epic::hierarchy::Parents& out){
+ auto n=bones.size();if(!n||n>epic::hierarchy::maxBones)return false;
+ auto index=static_cast<int>(key);if(index<0)return false;
+ auto const& all=::SkeletalHierarchy::_globalSkeletalHierarchies();
+ if(static_cast<std::size_t>(index)>=all.size())return false;
+ auto const& entry=all[static_cast<std::size_t>(index)];
+ if(!entry||entry->mGlobalSkeletalHierarchyIndex!=key)return false;
+ auto const& registry=*entry->mHierarchyBones;
+ if(registry.size()!=n)return false;
+ std::array<epic::hierarchy::Bone,epic::hierarchy::maxBones> r{},t{};
+ for(std::size_t i=0;i<n;++i){
+  auto const& b=bones[i];
+  auto ph=static_cast<int>(b.mParentSkeletalHierarchyIndex);
+  if(ph!=-1&&ph!=index)return false;
+  r[i]={(*registry[i].mName).getString(),registry[i].mParentIndex};
+  t[i]={(*b.mName).getString(),b.mParentBoneIndex};
+ }
+ return epic::hierarchy::resolve({r.data(),n},{t.data(),n},out);
+}
 static void captureMob(::Actor const& actor,BoneMap const& dest){
  if(!mobCapture.load(std::memory_order_relaxed)||dest.empty())return;
  auto index=epic::mobcal::index(actor.getTypeName());
@@ -160,9 +185,13 @@ static void captureMob(::Actor const& actor,BoneMap const& dest){
  logger().info("EPIC_MOB_BEGIN type={} sample={} hierarchies={} bones={}",type,*sample,dest.size(),total);
  for(auto const& [key,bones]:dest){
   auto hierarchy=static_cast<int>(key);
+  epic::hierarchy::Parents parents{};
+  bool resolved=resolveParents(key,bones,parents);
   logger().info("EPIC_MOB_HIERARCHY type={} sample={} hierarchy={} bones={}",type,*sample,hierarchy,bones.size());
+  logger().info("EPIC_RIG_STATUS type={} sample={} hierarchy={} resolved={}",type,*sample,hierarchy,resolved);
   for(std::size_t i=0;i<bones.size();++i){
    auto const& b=bones[i];
+   if(resolved)logger().info("EPIC_RIG_PARENT type={} sample={} hierarchy={} index={} name={} parent={}",type,*sample,hierarchy,i,(*b.mName).getString(),parents[i]);
    static_assert(sizeof(::BoneOrientationTransform)==9*sizeof(float));
    std::array<float,9> c{},r{};std::array<float,3> pivot{};
    std::memcpy(c.data(),std::addressof(*b.mTransform),sizeof(c));
@@ -213,16 +242,23 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
        swordPoses&&renderMailbox.read(id,frame.generation,std::chrono::steady_clock::now(),frame)){
       auto& p=*calibration;
       std::vector<::BoneOrientation>* match=nullptr;
+      epic::hierarchy::Parents targetOrder{};
+      std::array<epic::hierarchy::Bone,epic::hierarchy::maxBones> profileBones{};
+      for(std::size_t i=0;i<p.bones.size();++i)profileBones[i]={p.bones[i].name,p.bones[i].parent};
       for(auto& [key,bones]:dest){
-       (void)key;if(bones.size()!=p.bones.size())continue;
-       bool same=true;for(std::size_t i=0;i<bones.size();++i)
-         if((*bones[i].mName).getString()!=p.bones[i].name||bones[i].mParentBoneIndex!=p.bones[i].parent){same=false;break;}
-       if(same){if(match){match=nullptr;break;}match=&bones;}
+       if(bones.size()!=p.bones.size())continue;
+       epic::hierarchy::Parents parents{},order{};
+       if(!resolveParents(key,bones,parents))continue;
+       std::array<epic::hierarchy::Bone,epic::hierarchy::maxBones> target{};
+       for(std::size_t i=0;i<bones.size();++i)target[i]={(*bones[i].mName).getString(),parents[i]};
+       if(epic::hierarchy::order({target.data(),bones.size()},{profileBones.data(),p.bones.size()},order)){
+        if(match){match=nullptr;break;}match=&bones;targetOrder=order;
+       }
       }
       if(match){
        std::array<epic::adapter::Bone,epic::rig::maxJoints> input{};
        for(std::size_t i=0;i<match->size();++i){
-        auto const& b=(*match)[i];auto& v=input[i];v.name=(*b.mName).getString();v.parent=b.mParentBoneIndex;
+        auto const& b=(*match)[static_cast<std::size_t>(targetOrder[i])];auto& v=input[i];v.name=(*b.mName).getString();v.parent=p.bones[i].parent;
         std::memcpy(v.current.data(),std::addressof(*b.mTransform),sizeof(v.current));
         std::memcpy(v.rest.data(),std::addressof(*b.mDefaultTransform),sizeof(v.rest));
        }
@@ -235,7 +271,7 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
           epic::render::sampleFrame(frame,visualTime,swordPoses->rig,swordPoses->clips[frame.clip.clip],visualScratch)&&
           epic::adapter::evaluate(p,{input.data(),match->size()},{visualScratch.skin.data(),frame.count},result)){
         for(std::size_t i=0;i<match->size();++i)if(result.write[i]){
-         auto& target=*(*match)[i].mTransform;
+         auto& target=*(*match)[static_cast<std::size_t>(targetOrder[i])].mTransform;
          std::memcpy(reinterpret_cast<std::byte*>(std::addressof(target))+p.slot*3*sizeof(float),result.rotation[i].data(),3*sizeof(float));
         }
         if(!writeReported.exchange(true))logger().warn("Epic Fight: experimental calibrated sword rotations applied; in-game validation required");
@@ -247,9 +283,13 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
    logger().info("Epic Fight: controller pose callback matched local source sword frame {}; {} target hierarchies (read only)",frame.clip.clip,dest.size());
    std::size_t reported=0;
    for(auto const& [hierarchy,bones]:dest){
-     (void)hierarchy;
+     epic::hierarchy::Parents parents{};
+     bool resolved=resolveParents(hierarchy,bones,parents);
      logger().info("Epic Fight: target hierarchy contains {} bones",bones.size());
-     for(auto const& bone:bones){
+     logger().info("EPIC_RIG_STATUS type=player hierarchy={} resolved={}",static_cast<int>(hierarchy),resolved);
+     for(std::size_t i=0;i<bones.size();++i){
+       auto const& bone=bones[i];
+       if(resolved)logger().info("EPIC_RIG_PARENT type=player hierarchy={} index={} name={} parent={}",static_cast<int>(hierarchy),i,(*bone.mName).getString(),parents[i]);
        if(reported++>=128)return;
        // SDK declares BoneOrientationTransform as a 36-byte Vec3[3].
        // Report raw float slots rather than assuming their semantic ordering.
