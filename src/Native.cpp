@@ -77,6 +77,7 @@ struct SwordPoseAssets{
 static std::mutex previewMutex;
 static std::unique_ptr<SwordPoseAssets> swordPoses;
 static epic::weaponpreview::Clock previewClock;
+static std::string previewMain,previewOff;
 static epic::rig::Sample previewScratch;
 static epic::rig::Sample collisionPoseScratch;
 static epic::render::Mailbox renderMailbox;
@@ -107,20 +108,21 @@ static HostSlot* hostSlot(epic::preview::Identity id,bool create){
 static epic::collision::StrikeLedger worldLedger;
 static std::optional<epic::worldsword::ActorPose> previousWorldPose;
 static epic::preview::Identity previousWorldIdentity{};
+template<class> inline constexpr bool unsupportedSdk=false;
 template<class A> static std::optional<epic::collision::Box> actorBounds(A const& a){
  auto const& b=a.getAABB();
  if constexpr(requires{b.min.x;b.min.y;b.min.z;b.max.x;b.max.y;b.max.z;})
   return epic::worldsword::bounds({b.min.x,b.min.y,b.min.z},{b.max.x,b.max.y,b.max.z});
  else if constexpr(requires{b.mMin.x;b.mMin.y;b.mMin.z;b.mMax.x;b.mMax.y;b.mMax.z;})
   return epic::worldsword::bounds({b.mMin.x,b.mMin.y,b.mMin.z},{b.mMax.x,b.mMax.y,b.mMax.z});
- else return {};
+ else {static_assert(unsupportedSdk<A>,"Pinned SDK actor AABB adapter unavailable");return {};}
 }
 template<class A> static std::optional<epic::worldsword::ActorPose> worldPose(A const& actor){
  auto box=actorBounds(actor);if(!box)return {};
  double yaw{};
  if constexpr(requires{static_cast<double>(actor.getRotation().y);})yaw=actor.getRotation().y;
  else if constexpr(requires{static_cast<double>(actor.getYRot());})yaw=actor.getYRot();
- else return {};
+ else {static_assert(unsupportedSdk<A>,"Pinned SDK actor yaw adapter unavailable");return {};}
  epic::worldsword::ActorPose out{{box->center.x,box->center.y-box->half.y,box->center.z},yaw};
  if(!epic::worldsword::modelToWorld(out))return {};
  return out;
@@ -192,7 +194,11 @@ LL_TYPE_INSTANCE_HOOK(PlayerTick,ll::memory::HookPriority::Normal,LocalPlayer,&L
    auto currentWorld=worldProbe?worldPose(*this):std::nullopt;
    auto oldWorld=previousWorldIdentity==epic::preview::Identity{id,dim}?previousWorldPose:std::nullopt;
    previousWorldPose=currentWorld;previousWorldIdentity={id,dim};
-   auto frame=previewClock.tick({id,dim},swordPoses->catalog.select(getCarriedItem().getTypeName(),getOffhandSlot().getTypeName()),swordPoses->catalog);
+   auto const& main=getCarriedItem().getTypeName();auto const& off=getOffhandSlot().getTypeName();
+   if(main!=previewMain||off!=previewOff){
+    previewClock.clear();renderMailbox.clear();worldLedger.reset();previousWorldPose.reset();previousWorldIdentity={};return;
+   }
+   auto frame=previewClock.tick({id,dim},swordPoses->catalog.select(main,off),swordPoses->catalog);
    if(frame){
      if(!epic::rig::evaluate(swordPoses->rig,swordPoses->catalog.entries()[frame->clip].pose,frame->seconds,previewScratch)){previewClock.clear();renderMailbox.clear();return;}
      renderMailbox.publish({id,dim},g,*frame,{previewScratch.skin.data(),swordPoses->rig.joints.size()},std::chrono::steady_clock::now());
@@ -234,6 +240,9 @@ LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&
    if(enabled.load()&&swordPoses){
     auto const main=getCarriedItem().getTypeName();
     auto const off=getOffhandSlot().getTypeName();
+    if(main!=previewMain||off!=previewOff){
+     previewClock.clear();renderMailbox.clear();previewMain=main;previewOff=off;
+    }
     auto const* sequence=swordPoses->catalog.select(main,off);
     std::optional<unsigned> special;
     using Event=epic::weaponpreview::Catalog::AttackEvent;
@@ -249,10 +258,16 @@ LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&
       if(!special){previewClock.clear();renderMailbox.clear();return result;}
      }
     }
-    bool started=previewClock.swing({static_cast<std::uint64_t>(getRuntimeID().rawID),static_cast<int>(getDimensionId())},sequence,swordPoses->catalog,special);
+    auto id=epic::preview::Identity{static_cast<std::uint64_t>(getRuntimeID().rawID),static_cast<int>(getDimensionId())};
+    bool started=previewClock.swing(id,sequence,swordPoses->catalog,special);
     // A vanilla swing rejected by the source recovery gate must not
     // interrupt an ongoing preview pose; clearing eligibility still cancels.
     if(started||!previewClock.active()){renderMailbox.clear();worldLedger.reset();previousWorldPose.reset();previousWorldIdentity={};}
+    if(started){
+     auto f=previewClock.initial(swordPoses->catalog);
+     if(f&&epic::rig::evaluate(swordPoses->rig,swordPoses->catalog.entries()[f->clip].pose,0.f,previewScratch))
+      renderMailbox.publish(id,generation.load(),*f,{previewScratch.skin.data(),swordPoses->rig.joints.size()},std::chrono::steady_clock::now());
+    }
    }
  }catch(...){}
  return result;

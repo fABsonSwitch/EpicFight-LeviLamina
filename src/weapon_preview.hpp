@@ -71,6 +71,12 @@ class Clock {
  static unsigned timeout(Entry const& e){return std::max(preview::comboTimeoutTicks,static_cast<unsigned>(std::ceil(e.duration*20.-1e-5))+4);}
 public:
  bool active()const{return sequence_!=nullptr;}
+ // Publish the first pose synchronously at accepted swing time without
+ // advancing the tick-based recovery or contact clock.
+ std::optional<preview::Frame> initial(Catalog const& cat)const{
+  if(!active()||age_!=0||current_>=cat.entries().size())return {};
+  return preview::Frame{current_,0.f,cat.entries()[current_].duration};
+ }
  void clear(){id_={};sequence_=nullptr;current_=next_=age_=0;}
  bool swing(preview::Identity id,Sequence const* seq,Catalog const& cat,std::optional<unsigned> special={}){
   if(!id.actor||!seq||!seq->count||seq->count>seq->ids.size()){clear();return false;}

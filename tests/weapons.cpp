@@ -56,9 +56,11 @@ int main(){
  auto sword=cat.select("minecraft:iron_sword");auto axe=cat.select("minecraft:iron_axe");
  assert(sword&&axe&&!cat.select("tacz:iron_sword")&&!cat.select("minecraft:iron_hoe"));
  epic::weaponpreview::Clock clock;epic::preview::Identity id{42,0};
- assert(clock.swing(id,sword,cat));
+ assert(!clock.initial(cat));assert(clock.swing(id,sword,cat));
+ auto initial=clock.initial(cat);assert(initial&&initial->clip==0&&initial->seconds==0.f);
+ assert(clock.initial(cat));assert(!clock.swing(id,sword,cat));
  for(unsigned i=0;i<8;++i){auto f=clock.tick(id,sword,cat);assert(f&&f->clip==0);}
- assert(clock.swing(id,sword,cat));assert(clock.tick(id,sword,cat)->clip==1);
+ assert(!clock.initial(cat));assert(clock.swing(id,sword,cat));assert(clock.initial(cat)->clip==1);assert(clock.tick(id,sword,cat)->clip==1);
  assert(!clock.tick(id,axe,cat));assert(clock.swing(id,axe,cat));
  auto f=clock.tick(id,axe,cat);assert(f&&f->clip==3&&std::abs(f->duration-.8)<1e-6);
  assert(!clock.swing(id,axe,cat));
