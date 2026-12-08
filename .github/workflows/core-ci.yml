@@ -114,6 +114,21 @@ jobs:
           if (!(Test-Path bin/EpicFightLeviLamina/manifest.json)) { throw 'Manifest missing' }
           'READ-ONLY SDK OBSERVER (local lifecycle, accepted swing and optional cache). No Epic Fight gameplay, animation rendering, networking or collision. Do not treat as a playable release.' | Set-Content bin/EpicFightLeviLamina/STATUS.txt
           Get-FileHash $dll.FullName -Algorithm SHA256
+      - name: Assemble local Bedrock diagnostic kit
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path test-kit/tools -Force | Out-Null
+          Copy-Item bin/EpicFightLeviLamina test-kit/native -Recurse
+          Copy-Item tools/convert.py,tools/rig_cache.py,tools/prepare_local.py test-kit/tools/
+          Copy-Item docs/bedrock-test.md test-kit/START-HERE.md
+          'EXPERIMENTAL NATIVE DIAGNOSTIC. Local JAR conversion required. Rotation writes off by default. No custom damage or multiplayer.' | Set-Content test-kit/native/STATUS.txt
+          if (!(Test-Path test-kit/native/manifest.json)) { throw 'Missing native manifest in test kit' }
+          if (Get-ChildItem test-kit -Recurse -File | Where-Object { $_.Extension -in @('.jar','.efac','.efrg') }) { throw 'Unexpected source assets in public test kit' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EpicFight-Bedrock-TEST-KIT-NOT-PLAYABLE
+          path: test-kit/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: EpicFight-native-SDK-observer-NOT-PLAYABLE
