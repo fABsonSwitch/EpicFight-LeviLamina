@@ -20,6 +20,7 @@ struct Frame{unsigned clip{};float seconds{};};
 class Clock{
  Identity id_{};unsigned clip_{},ticks_{};bool playing_{};
 public:
+ bool active()const noexcept{return playing_;}
  void clear(){id_={};clip_=ticks_=0;playing_=false;}
  bool swing(Identity id,bool eligible){
   if(!eligible||!id.actor){clear();return false;}

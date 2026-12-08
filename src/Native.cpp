@@ -64,7 +64,7 @@ LL_TYPE_INSTANCE_HOOK(PlayerTick,ll::memory::HookPriority::Normal,LocalPlayer,&L
    }
    if(sleeping){std::lock_guard lock(previewMutex);previewClock.clear();return;}
    std::lock_guard lock(previewMutex);
-   if(!swordPoses)return;
+   if(!swordPoses||!previewClock.active())return;
    auto frame=previewClock.tick({id,dim},epic::preview::sword(getCarriedItem().getTypeName()));
    if(frame){
      if(!epic::rig::evaluate(swordPoses->rig,swordPoses->clips[frame->clip],frame->seconds,previewScratch)){previewClock.clear();return;}

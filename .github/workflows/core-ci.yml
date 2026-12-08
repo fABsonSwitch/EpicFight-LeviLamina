@@ -47,6 +47,59 @@ jobs:
             'HumanoidMobRenderer.h' = 'render\(|renderModel|setupAnim|\$render'
             'ActorAnimationController.h' = 'animate|update|tick|bone|pose'
             'ActorAnimationPlayer.h' = 'applyToPose|buildBoneToPartMapping'
+            'ClientAnimationComponent.h' = 'applyToPose|animate|update|BoneOrientation|\
+            'BoneOrientation.h' = 'rotation|translation|scale|quaternion|TypedStorage'
+            'AnimationComponent.h' = 'bone|Bone|actor|Actor|hierarchy|Hierarchy'
+            'SkeletalHierarchyIndex.h' = 'class|struct|index|Index|TypedStorage'
+            'PlayerRenderer.h' = 'render|Render|pose|Pose'
+            'MobRenderer.h' = 'render|Render|pose|Pose'
+            'ModelPart.h' = 'rotation|Rotation|position|Position|transform|Transform'
+            'ActorRenderData.h' = 'actor|Actor|model|Model'
+            'HurtParameters.h' = 'struct|class|bool|float'
+            'Actor.h' = 'hurt\(|getAABB|getPosition|getRuntimeID|isAlive|getDimensionId'
+            'Level.h' = 'isClientSide|fetchEntity|getRuntimeActorList|getPlayer'
+            'ClientInstance.h' = 'getLocalPlayer|isWorldActive|isShowing|isPrimaryClient'
+            'ItemStackBase.h' = 'getItem\(|getTypeName|hasTag'
+            'ActorDamageSource.h' = 'ActorDamageSource\('
+            'ActorDamageByActorSource.h' = 'ActorDamageByActorSource\('
+            'Mob.h' = 'hurt\(|swing\(|normalTick'
+          }
+          $seen = @{}
+          foreach ($root in $roots) {
+            if (!(Test-Path $root)) { continue }
+            $headers = Get-ChildItem $root -Recurse -File -Filter '*.h' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'levilamina' -and $patterns.ContainsKey($_.Name) }
+            foreach ($header in $headers) {
+              if ($header.Name -eq 'Player.h' -and $header.FullName -notmatch '[\\/]world[\\/]actor[\\/]player[\\/]') { continue }
+              if ($header.FullName -notmatch '[\\/]levilamina[\\/]26\.60\.13[\\/].*[\\/]include[\\/]mc[\\/]') { continue }
+              $key = $header.FullName.Substring($header.FullName.IndexOf('include', [StringComparison]::OrdinalIgnoreCase))
+              if ($seen.ContainsKey($key)) { continue }
+              $seen[$key] = $true
+              Write-Host "SDK DECLARATIONS: $($header.Name) ($($header.FullName))"
+              $context = if ($header.Name -in @('ActorAnimationPlayer.h','ModelPart.h','BoneOrientation.h','AnimationComponent.h','SkeletalHierarchyIndex.h','PlayerRenderer.h','MobRenderer.h')) { 12 } else { 0 }
+              Select-String -Path $header.FullName -Pattern $patterns[$header.Name] -Context 0,$context | Select-Object -First 25 | ForEach-Object { Write-Host $_.Line.Trim(); if ($context -gt 0) { $_.Context.PostContext | ForEach-Object { Write-Host $_.Trim() } } }
+            }
+          }
+          if ($seen.Count -eq 0) { Write-Warning 'No installed SDK declarations found; native hook signatures remain unverified.' }
+      - name: Inspect native SDK observer (not playable)
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem bin/EpicFightLeviLamina -Filter *.dll -Recurse | Select-Object -First 1
+          if (!$dll) { throw 'Native DLL missing' }
+          if (!(Test-Path bin/EpicFightLeviLamina/manifest.json)) { throw 'Manifest missing' }
+          'READ-ONLY SDK OBSERVER (local lifecycle, accepted swing and optional cache). No Epic Fight gameplay, animation rendering, networking or collision. Do not treat as a playable release.' | Set-Content bin/EpicFightLeviLamina/STATUS.txt
+          Get-FileHash $dll.FullName -Algorithm SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EpicFight-native-SDK-observer-NOT-PLAYABLE
+          path: bin/EpicFightLeviLamina/
+          if-no-files-found: error
+
+            'BoneOrientationTransform.h' = 'rotation|translation|scale|TypedStorage'
+            'ApplyAnimationContext.h' = 'actor|Actor|TypedStorage'
+            'ActorSkeletalAnimationPlayer.h' = 'applyToPose|\$applyToPose'
+            'ActorAnimationControllerStatePlayer.h' = 'applyToPose|\$applyToPose'
+            'RenderParams.h' = 'mActor|ActorRenderData|actorRenderData'
+            'HashedString.h' = 'getString|getHash'
             'BoneOrientation.h' = 'rotation|translation|scale|quaternion|TypedStorage'
             'AnimationComponent.h' = 'bone|Bone|actor|Actor|hierarchy|Hierarchy'
             'SkeletalHierarchyIndex.h' = 'class|struct|index|Index|TypedStorage'
