@@ -12,6 +12,14 @@
 #include "mc/world/item/ItemStack.h"
 #include "mc/world/gamemode/GameMode.h"
 #include "mc/world/actor/Actor.h"
+#include "mc/world/actor/RenderParams.h"
+#include "mc/world/actor/animation/ActorAnimationControllerPlayer.h"
+#include "mc/world/actor/animation/ApplyAnimationContext.h"
+#include "mc/world/actor/animation/BoneOrientation.h"
+#include "mc/world/actor/SkeletalHierarchyIndex.h"
+#include "mc/deps/core/string/HashedString.h"
+#include <unordered_map>
+#include <type_traits>
 #include "mc/world/actor/ActorSwingSource.h"
 #include "mc/world/item/HandSlot.h"
 #include <Windows.h>
@@ -26,6 +34,7 @@
 namespace epic_native {
 static std::atomic<bool> enabled{false};
 static std::atomic<unsigned> generation{0};
+static std::atomic<bool> renderObserved{false};
 // Diagnostic only: accepted swings are not synonymous with raw attack intent.
 // Keep no actor pointers across callbacks and do not send or suppress packets.
 static std::atomic<std::uint64_t> acceptedSwings{0},acceptedTargetAttacks{0};
@@ -118,8 +127,37 @@ LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&
   }
   return result;
  }
+// Confirmed by actual 26.60.13 SDK declarations in run 48100595423.
+// Read-only integration: consume the source pose only for the matching actor.
+// Do not overwrite mTransform: Vec3[3] semantic order and target bind basis
+// need live calibration. The controller may also be nested or layered.
+using BoneMap=std::unordered_map<::SkeletalHierarchyIndex,std::vector<::BoneOrientation>>;
+LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnimationControllerPlayer,&ActorAnimationControllerPlayer::$applyToPose,void,
+ ::ApplyAnimationContext const& context,::RenderParams& params,BoneMap& dest,float weight){
+ origin(context,params,dest,weight);
+ if(!enabled.load(std::memory_order_acquire)||renderObserved.load(std::memory_order_relaxed))return;
+ try{
+   // TypedStorage uses operator* to access its contained value.
+   auto* actor=*params.mActor;
+   if(!actor||!actor->hasRuntimeID()||!actor->isAlive()||!std::isfinite(weight)||weight<=0)return;
+   epic::preview::Identity id{static_cast<std::uint64_t>(actor->getRuntimeID().rawID),static_cast<int>(actor->getDimensionId())};
+   static thread_local epic::render::Frame frame;
+   if(!renderMailbox.read(id,generation.load(),std::chrono::steady_clock::now(),frame))return;
+   if(dest.empty()||renderObserved.exchange(true))return;
+   logger().info("Epic Fight: controller pose callback matched local source sword frame {}; {} target hierarchies (read only)",frame.clip.clip,dest.size());
+   std::size_t reported=0;
+   for(auto const& [hierarchy,bones]:dest){
+     (void)hierarchy;
+     logger().info("Epic Fight: target hierarchy contains {} bones",bones.size());
+     for(auto const& bone:bones){
+       if(reported++>=128)return;
+       logger().info("Epic Fight: target bone {}",(*bone.mName).getString());
+     }
+   }
+ }catch(...){}
+}
 class Mod{
- bool tickInstalled=false,swingInstalled=false,attackInstalled=false;
+ bool tickInstalled=false,swingInstalled=false,attackInstalled=false,poseInstalled=false;
  std::unique_ptr<epic::cache::IndexedLibrary> assets;
  void loadSwordPoses(std::filesystem::path const& file){
    try{
@@ -168,8 +206,8 @@ public:
  static Mod& instance(){static Mod m;return m;}
  bool load(){logger().info("EpicFight native SDK observer 0.0.2; gameplay integration not enabled");return true;}
  bool enable(){
-   if(tickInstalled&&swingInstalled&&attackInstalled)return true;
-   if(tickInstalled||swingInstalled||attackInstalled){logger().warn("Epic Fight: partial hook state; disable before retrying");return false;}
+   if(tickInstalled&&swingInstalled&&attackInstalled&&poseInstalled)return true;
+   if(tickInstalled||swingInstalled||attackInstalled||poseInstalled){logger().warn("Epic Fight: partial hook state; disable before retrying");return false;}
    try{
       if(!versionOK()){logger().warn("Unsupported runtime; no hooks installed");return true;}
       loadAssets();
@@ -178,11 +216,14 @@ public:
       if(PlayerSwing::hook(true)!=0){logger().error("LocalPlayer swing hook unavailable; reverting observer");if(!disable())logger().error("Epic Fight: hook rollback incomplete");return false;}
       swingInstalled=true;
       if(TargetAttack::hook(true)!=0){logger().error("GameMode targeted attack hook unavailable; reverting observer");if(!disable())logger().error("Epic Fight: hook rollback incomplete");return false;}
-      attackInstalled=true;acceptedSwings.store(0);acceptedTargetAttacks.store(0);generation.fetch_add(1);enabled=true;return true;
+      attackInstalled=true;
+      if(ControllerPose::hook(true)!=0){logger().error("Controller pose hook unavailable; reverting observer");if(!disable())logger().error("Epic Fight: hook rollback incomplete");return false;}
+      poseInstalled=true;renderObserved.store(false);acceptedSwings.store(0);acceptedTargetAttacks.store(0);generation.fetch_add(1);enabled=true;return true;
    }catch(...){disable();return false;}
  }
  bool disable(){
    enabled=false;generation.fetch_add(1);bool ok=true;
+   if(poseInstalled){if(ControllerPose::unhook(true))poseInstalled=false;else ok=false;}
    if(attackInstalled){if(TargetAttack::unhook(true))attackInstalled=false;else ok=false;}
    if(swingInstalled){if(PlayerSwing::unhook(true))swingInstalled=false;else ok=false;}
    if(tickInstalled){if(PlayerTick::unhook(true))tickInstalled=false;else ok=false;}
