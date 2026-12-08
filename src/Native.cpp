@@ -113,8 +113,12 @@ LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&
    auto previous=acceptedSwings.fetch_add(1,std::memory_order_relaxed);
    if(previous==0)logger().info("Epic Fight: native accepted mainhand attack swing observed (diagnostic; vanilla handling unchanged)");
    std::lock_guard lock(previewMutex);
-   renderMailbox.clear();
-   if(enabled.load()&&swordPoses)previewClock.swing({static_cast<std::uint64_t>(getRuntimeID().rawID),static_cast<int>(getDimensionId())},epic::preview::sword(getCarriedItem().getTypeName()));
+   if(enabled.load()&&swordPoses){
+    bool started=previewClock.swing({static_cast<std::uint64_t>(getRuntimeID().rawID),static_cast<int>(getDimensionId())},epic::preview::sword(getCarriedItem().getTypeName()));
+    // A vanilla swing rejected by the source recovery gate must not
+    // interrupt an ongoing preview pose; clearing eligibility still cancels.
+    if(started||!previewClock.active())renderMailbox.clear();
+   }
  }catch(...){}
  return result;
 }

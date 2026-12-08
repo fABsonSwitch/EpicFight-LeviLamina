@@ -14,28 +14,32 @@ constexpr bool sword(std::string_view item){
 }
 struct Identity{std::uint64_t actor{};int dimension{};friend bool operator==(Identity const&,Identity const&)=default;};
 struct Frame{unsigned clip{};float seconds{};};
-// Diagnostic clock, not a port of Java's input buffer or attack speed.
-// Cycle clips on accepted vanilla sword swings; sample at 20 Hz.
-// No attack suppression, damage, rendering, motion, or network side effects.
+// Grounded basic sword sequence from upstream BasicAttack and
+// BasicAttackAnimation: recovery gates another basic attack; increment modulo
+// three on accepted action; expire the counter after >16 ticks since action.
+// Preview time remains normalized (1x clip speed); vanilla swing callbacks
+// are not authoritative attack requests. No dash/air/mount, link animation,
+// input buffering, movement, event modifiers or actual damage replacement.
+inline constexpr unsigned comboTimeoutTicks=16;
 class Clock{
- Identity id_{};unsigned clip_{},ticks_{};bool playing_{};
+ Identity id_{};unsigned clip_{},next_{},age_{};bool tracking_{};
 public:
- bool active()const noexcept{return playing_;}
- void clear(){id_={};clip_=ticks_=0;playing_=false;}
+ // Keep ticking the combo counter during the gap after a clip ends.
+ bool active()const noexcept{return tracking_;}
+ void clear(){id_={};clip_=next_=age_=0;tracking_=false;}
  bool swing(Identity id,bool eligible){
   if(!eligible||!id.actor){clear();return false;}
   if(id!=id_)clear();
-  if(playing_)clip_=(clip_+1)%static_cast<unsigned>(reference::sword.size());
-  else clip_=0;
-  id_=id;ticks_=0;playing_=true;return true;
+  if(tracking_&&age_>comboTimeoutTicks)clear();
+  if(tracking_&&static_cast<double>(age_)/20.+1e-9<reference::sword[clip_].recovery)return false;
+  id_=id;clip_=next_;next_=(next_+1)%static_cast<unsigned>(reference::sword.size());age_=0;tracking_=true;return true;
  }
  std::optional<Frame> tick(Identity id,bool eligible){
   if(!eligible||!id.actor||id!=id_){clear();return {};}
-  if(!playing_)return {};
-  // Fixed diagnostic tick time, no wall-clock dependence.
-  double seconds=static_cast<double>(ticks_)/20.;
-  if(seconds>reference::sword[clip_].duration){clear();return {};}
-  ++ticks_;
+  if(!tracking_)return {};
+  if(age_>comboTimeoutTicks){clear();return {};}
+  double seconds=static_cast<double>(age_++)/20.;
+  if(seconds>reference::sword[clip_].duration)return {};
   return Frame{clip_,static_cast<float>(seconds)};
  }
 };
