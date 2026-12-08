@@ -15,6 +15,7 @@
 #include "hierarchy.hpp"
 #include "stock_preview.hpp"
 #include "weapons.hpp"
+#include "weapon_preview.hpp"
 #include "mc/client/model/models/SkeletalHierarchy.h"
 #include "mc/client/model/models/SkeletalHierarchyBone.h"
 #include "mc/world/actor/animation/ActorSkeletalAnimationPlayer.h"
@@ -54,19 +55,19 @@ static thread_local unsigned controllerDepth=0;
 static std::atomic<std::uint64_t> acceptedSwings{0},acceptedTargetAttacks{0};
 struct SwordPoseAssets{
  epic::rig::Rig rig;
- std::array<epic::rig::BoundClip,3> clips;
+ epic::weaponpreview::Catalog catalog;
  std::size_t toolIndex{};
 };
 // Protect immutable asset lifetime and the single local preview clock across
 // tick, swing and loader callbacks. No actor pointers survive callbacks.
 static std::mutex previewMutex;
 static std::unique_ptr<SwordPoseAssets> swordPoses;
-static epic::preview::Clock previewClock;
+static epic::weaponpreview::Clock previewClock;
 static epic::rig::Sample previewScratch;
 static epic::rig::Sample collisionPoseScratch;
 static epic::render::Mailbox renderMailbox;
 static std::optional<epic::adapter::Profile> calibration;
-static std::atomic<unsigned> writtenClips{0};
+static std::array<bool,epic::cache::maxClips> writtenClips{};
 static bool autoPreview=false;
 static bool previewReported=false,sweepReported=false;
 static epic::sweep::Samples sweepScratch;
@@ -99,18 +100,18 @@ LL_TYPE_INSTANCE_HOOK(PlayerTick,ll::memory::HookPriority::Normal,LocalPlayer,&L
    if(sleeping){std::lock_guard lock(previewMutex);previewClock.clear();renderMailbox.clear();return;}
    std::lock_guard lock(previewMutex);
    if(!enabled.load()||g!=generation.load()||!swordPoses||!previewClock.active()){renderMailbox.clear();return;}
-   auto frame=previewClock.tick({id,dim},epic::preview::sword(getCarriedItem().getTypeName()));
+   auto frame=previewClock.tick({id,dim},swordPoses->catalog.select(getCarriedItem().getTypeName()),swordPoses->catalog);
    if(frame){
-     if(!epic::rig::evaluate(swordPoses->rig,swordPoses->clips[frame->clip],frame->seconds,previewScratch)){previewClock.clear();renderMailbox.clear();return;}
+     if(!epic::rig::evaluate(swordPoses->rig,swordPoses->catalog.entries()[frame->clip].pose,frame->seconds,previewScratch)){previewClock.clear();renderMailbox.clear();return;}
      renderMailbox.publish({id,dim},g,*frame,{previewScratch.skin.data(),swordPoses->rig.joints.size()},std::chrono::steady_clock::now());
-     if(!previewReported){previewReported=true;logger().info("Epic Fight: native swing-driven source pose evaluated; no renderer or damage connected");}
+     if(!previewReported){previewReported=true;logger().info("Epic Fight: native swing-driven source pose evaluated; vanilla damage unchanged");}
      // Sample the blade in SOURCE model space only. Never query entities or
      // apply damage using these coordinates until world basis is verified.
-     if(frame->seconds>0){
+     if(frame->seconds>0&&frame->clip<epic::reference::sword.size()){
        auto const& phase=epic::reference::sword[frame->clip];
        auto end=static_cast<double>(frame->seconds);
        auto identity=[](float)->std::optional<epic::pose::Matrix>{return epic::pose::Matrix{};};
-       auto ok=epic::sweep::collect(swordPoses->rig,swordPoses->clips[frame->clip],swordPoses->toolIndex,phase,std::max(0.,end-.05),end,1,0,identity,collisionPoseScratch,sweepScratch);
+       auto ok=epic::sweep::collect(swordPoses->rig,swordPoses->catalog.entries()[frame->clip].pose,swordPoses->toolIndex,phase,std::max(0.,end-.05),end,1,0,identity,collisionPoseScratch,sweepScratch);
        if(ok&&sweepScratch.count&&!sweepReported){sweepReported=true;logger().info("Epic Fight: source sword sweep sampled; world transform and damage not connected");}
      }
    }else{renderMailbox.clear();}
@@ -126,7 +127,7 @@ LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&
    if(previous==0)logger().info("Epic Fight: native accepted mainhand attack swing observed (diagnostic; vanilla handling unchanged)");
    std::lock_guard lock(previewMutex);
    if(enabled.load()&&swordPoses){
-    bool started=previewClock.swing({static_cast<std::uint64_t>(getRuntimeID().rawID),static_cast<int>(getDimensionId())},epic::preview::sword(getCarriedItem().getTypeName()));
+    bool started=previewClock.swing({static_cast<std::uint64_t>(getRuntimeID().rawID),static_cast<int>(getDimensionId())},swordPoses->catalog.select(getCarriedItem().getTypeName()),swordPoses->catalog);
     // A vanilla swing rejected by the source recovery gate must not
     // interrupt an ongoing preview pose; clearing eligibility still cancels.
     if(started||!previewClock.active())renderMailbox.clear();
@@ -296,15 +297,18 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
        // Resample source joints at a bounded sub-tick time; never lerp raw
        // skin matrices (which can introduce non-orthogonal rotations).
        auto visualTime=std::chrono::steady_clock::now();
-       if((calibration||epic::stockpreview::restCompatible({input.data(),match->size()}))&&frame.clip.clip<swordPoses->clips.size()&&
-          epic::render::sampleFrame(frame,visualTime,swordPoses->rig,swordPoses->clips[frame.clip.clip],visualScratch)&&
+       if((calibration||epic::stockpreview::restCompatible({input.data(),match->size()}))&&frame.clip.clip<swordPoses->catalog.entries().size()&&
+          epic::render::sampleFrame(frame,visualTime,swordPoses->rig,swordPoses->catalog.entries()[frame.clip.clip].pose,visualScratch)&&
           epic::adapter::evaluate(p,{input.data(),match->size()},{visualScratch.skin.data(),frame.count},result)){
         for(std::size_t i=0;i<match->size();++i)if(result.write[i]){
          auto& target=*(*match)[static_cast<std::size_t>(targetOrder[i])].mTransform;
          std::memcpy(reinterpret_cast<std::byte*>(std::addressof(target))+p.slot*3*sizeof(float),result.rotation[i].data(),3*sizeof(float));
         }
-        auto bit=1u<<frame.clip.clip;
-        if(!(writtenClips.fetch_or(bit)&bit))logger().warn("EPIC_SWORD_POSE_WRITTEN clip={} automatic={} (visual verification required)",frame.clip.clip,!calibration);
+        if(!writtenClips[frame.clip.clip]){
+         writtenClips[frame.clip.clip]=true;
+         if(frame.clip.clip<epic::reference::sword.size())logger().warn("EPIC_SWORD_POSE_WRITTEN clip={} automatic={} (visual verification required)",frame.clip.clip,!calibration);
+         logger().warn("EPIC_WEAPON_POSE_WRITTEN name={} automatic={} (visual verification required)",swordPoses->catalog.entries()[frame.clip.clip].name,!calibration);
+        }
        }
       }
     }
@@ -353,14 +357,18 @@ class Mod{
      for(auto const& joint:candidate->rig.joints)
        logger().info("Epic Fight: source joint {} id={} parent={}",joint.name,joint.sourceId,joint.parent);
      constexpr std::array<std::string_view,3> names{"biped/combat/sword_auto1","biped/combat/sword_auto2","biped/combat/sword_auto3"};
-     epic::rig::Sample scratch;
-     for(std::size_t i=0;i<names.size();++i){
-       auto clip=assets->clip(names[i]);if(!clip)throw std::runtime_error("sword animation missing");
-       auto bound=epic::rig::bind(candidate->rig,*clip);
-       if(!bound)throw std::runtime_error("sword animation armature mismatch");
-       for(unsigned frame=0;frame<=12;++frame)if(!epic::rig::evaluate(candidate->rig,*bound,frame/20.f,scratch))throw std::runtime_error("invalid source sword pose");
-       candidate->clips[i]=std::move(*bound);
+     // Keep the first three IDs and the exact original sword timing intact.
+     for(auto name:names){
+       auto clip=assets->clip(name);
+       if(!clip||!candidate->catalog.add(candidate->rig,*clip))throw std::runtime_error("invalid source sword pose");
      }
+     // Import all compatible original biped clips once. Unbindable clips
+     // remain unavailable, never replaced with an unrelated animation.
+     for(auto const& clip:assets->inventory().clips)
+       if(clip.name.starts_with("biped/"))candidate->catalog.add(candidate->rig,clip);
+     candidate->catalog.buildSequences();
+     logger().info("EPIC_BIPED_PLAYBACK clips={} rejected={} completeBasicSequences={} (non-sword timing provisional)",
+       candidate->catalog.entries().size(),candidate->catalog.rejected,candidate->catalog.sequences().size());
      std::optional<epic::adapter::Profile> profile;
      auto profilePath=file.parent_path()/L"preview-calibration.txt";
      if(std::filesystem::exists(profilePath)){
@@ -372,11 +380,11 @@ class Mod{
        }catch(std::exception const& e){logger().warn("Epic Fight: calibration rejected: {}",e.what());}
      }
      bool automatic=!std::filesystem::exists(profilePath)&&!std::filesystem::exists(file.parent_path()/L"disable-sword-preview.flag");
-     {std::lock_guard lock(previewMutex);calibration=std::move(profile);autoPreview=automatic;writtenClips=0;swordPoses=std::move(candidate);previewClock.clear();renderMailbox.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}
-     logger().info("Epic Fight: three sword clips bound; experimental automatic stock-rig rendering available unless disabled");
+     {std::lock_guard lock(previewMutex);calibration=std::move(profile);autoPreview=automatic;writtenClips.fill(false);swordPoses=std::move(candidate);previewClock.clear();renderMailbox.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}
+     logger().info("Epic Fight: original biped clips bound; experimental automatic stock-rig basic attack rendering available unless disabled");
    }catch(std::exception const& e){logger().warn("Epic Fight: local armature cache rejected: {}",e.what());}
  }
- void clearAssets(){{std::lock_guard lock(previewMutex);swordPoses.reset();calibration.reset();autoPreview=false;writtenClips=0;previewClock.clear();renderMailbox.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}assets.reset();}
+ void clearAssets(){{std::lock_guard lock(previewMutex);swordPoses.reset();calibration.reset();autoPreview=false;writtenClips.fill(false);previewClock.clear();renderMailbox.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}assets.reset();}
  static inline int moduleAnchor=0;
  void loadAssets(){
    // Resolve alongside this DLL, never from the process working directory.
@@ -395,14 +403,14 @@ class Mod{
      if(!candidate->clip("biped/combat/sword_auto1")||!candidate->clip("biped/combat/sword_auto2")||!candidate->clip("biped/combat/sword_auto3")){logger().warn("Epic Fight: sword clips absent; cache rejected");return;}
      logger().info("Epic Fight: indexed {} clips and {} keyframes; rendering not connected",candidate->inventory().clips.size(),candidate->inventory().keys);
      auto weaponAudit=epic::weapons::audit([&](std::string_view path){return candidate->clip(path)!=nullptr;});
-     logger().info("EPIC_WEAPON_REGISTRY combos={} motions={} skills={} references={} missing={} knownMissing={} (registry only; native sword preview unchanged)",epic::weapons::combos.size(),epic::weapons::motions.size(),epic::weapons::skills.size(),weaponAudit.references,weaponAudit.missing,weaponAudit.knownMissing);
+     logger().info("EPIC_WEAPON_REGISTRY combos={} motions={} skills={} references={} missing={} knownMissing={} (registry audit; compatible biped clips bound separately)",epic::weapons::combos.size(),epic::weapons::motions.size(),epic::weapons::skills.size(),weaponAudit.references,weaponAudit.missing,weaponAudit.knownMissing);
      assets=std::move(candidate);
      loadSwordPoses(file.parent_path()/L"armatures.efrg");
    }catch(std::exception const& e){logger().warn("Epic Fight: local cache rejected: {}",e.what());}
  }
 public:
  static Mod& instance(){static Mod m;return m;}
- bool load(){logger().info("EpicFight experimental sword animation preview 0.0.2; vanilla damage and multiplayer unchanged");return true;}
+ bool load(){logger().info("EpicFight experimental weapon animation preview 0.0.2; vanilla damage and multiplayer unchanged");return true;}
  bool enable(){
    if(tickInstalled&&swingInstalled&&attackInstalled&&poseInstalled)return true;
    if(tickInstalled||swingInstalled||attackInstalled||poseInstalled||skeletalInstalled){logger().warn("Epic Fight: partial hook state; disable before retrying");return false;}
