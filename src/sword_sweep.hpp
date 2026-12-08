@@ -12,7 +12,7 @@ struct Samples{
 // Transform the original OBB through an orthogonal affine socket. Preserve
 // column scales and local collider offset. Reject sheared or singular inputs
 // rather than approximating them as a larger hitbox.
-inline std::optional<collision::OBB> box(pose::Matrix const& m){
+inline std::optional<collision::OBB> box(pose::Matrix const& m,bool sourceRepair=false){
  if(!source::affine(m))return {};
  collision::OBB out{};
  out.center=pose::transformPoint(m,collision::swordOffset);
@@ -24,6 +24,10 @@ inline std::optional<collision::OBB> box(pose::Matrix const& m){
   out.axis[i]=c*(1/scale[i]);
  }
  out.half={collision::swordHalf.x*scale[0],collision::swordHalf.y*scale[1],collision::swordHalf.z*scale[2]};
+ if(sourceRepair){
+  auto fixed=collision::repairSourceAxes(out.axis);if(!fixed)return {};
+  out.axis=*fixed;
+ }
  if(!collision::valid(out))return {};
  return out;
 }
@@ -54,7 +58,7 @@ bool collect(rig::Rig const& r,rig::BoundClip const& clip,std::size_t tool,
   auto time=static_cast<float>(t);
   if(!rig::evaluate(r,clip,time,scratch))return false;
   auto world=worldAt(time);if(!world||!source::affine(*world))return false;
-  auto obb=box(pose::multiply(*world,scratch.model[tool]));if(!obb)return false;
+  auto obb=box(pose::multiply(*world,scratch.model[tool]),true);if(!obb)return false;
   out.boxes[i]=*obb;
  }
  out.count=count;return true;
