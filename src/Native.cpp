@@ -32,6 +32,7 @@
 #include "mc/world/actor/Actor.h"
 #include "mc/world/actor/RenderParams.h"
 #include "mc/world/actor/animation/ActorAnimationControllerPlayer.h"
+#include "mc/client/world/actor/animation/ClientAnimationComponent.h"
 #include "mc/world/actor/animation/ApplyAnimationContext.h"
 #include "mc/world/actor/animation/BoneOrientation.h"
 #include "mc/world/actor/SkeletalHierarchyIndex.h"
@@ -57,6 +58,9 @@ static std::atomic<bool> renderObserved{false},mobCapture{false};
 static std::mutex mobMutex;
 static epic::mobcal::Budget mobBudget;
 static thread_local unsigned controllerDepth=0;
+static std::atomic<bool> geometryPath{false};
+static std::atomic<bool> geometryObserved{false};
+static thread_local unsigned geometryDepth=0;
 // Diagnostic only: accepted swings are not synonymous with raw attack intent.
 // Keep no actor pointers across callbacks and do not send or suppress packets.
 static std::atomic<std::uint64_t> acceptedSwings{0},acceptedTargetAttacks{0};
@@ -481,18 +485,12 @@ LL_TYPE_INSTANCE_HOOK(SkeletalPose,ll::memory::HookPriority::Normal,ActorSkeleta
  }catch(...){}
 }
 
-LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnimationControllerPlayer,&ActorAnimationControllerPlayer::$applyToPose,void,
- ::ApplyAnimationContext const& context,::RenderParams& params,BoneMap& dest,float weight){
- struct Depth{unsigned& d;explicit Depth(unsigned& v):d(v){++d;}~Depth(){--d;}} guard(controllerDepth);
- origin(context,params,dest,weight);
- if(controllerDepth!=1||!enabled.load(std::memory_order_acquire))return;
+// Single pose writer shared by the legacy controller path and the new
+// geometry consumer. A geometry call must return the exact vector owned
+// by this actor's animation component. Never write a copied/attachable map.
+static void applyCombatPose(::Actor* actor,BoneMap& dest,std::vector<::BoneOrientation>* only=nullptr){
+ if(!actor||!enabled.load(std::memory_order_acquire)||!actor->hasRuntimeID()||!actor->isAlive())return;
  try{
-   // TypedStorage aliases scalar/pointer types directly; only class storage
-   // uses operator*. Check the raw actor pointer before dereferencing.
-   static_assert(std::is_same_v<decltype(params.mActor),::Actor*>);
-   auto* actor=params.mActor;
-   if(!actor||!actor->hasRuntimeID()||!actor->isAlive()||!std::isfinite(weight)||weight<=0)return;
-   captureMob(*actor,dest);
    epic::preview::Identity id{static_cast<std::uint64_t>(actor->getRuntimeID().rawID),static_cast<int>(actor->getDimensionId())};
    static thread_local epic::render::Frame frame;
    if(!renderMailbox.read(id,generation.load(),std::chrono::steady_clock::now(),frame))return;
@@ -510,6 +508,7 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
       epic::adapter::Profile const* cached=nullptr;
       static thread_local epic::stockpreview::ProfileCache profileCache;
       for(auto& [key,bones]:dest){
+       if(only&&&bones!=only)continue;
        if(bones.empty()||bones.size()>epic::hierarchy::maxBones||(calibration&&bones.size()!=calibration->bones.size()))continue;
        epic::hierarchy::Parents parents{},order{};
        if(!resolvePlayerParents(key,bones,parents))continue;
@@ -628,6 +627,7 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
         if(weight>0&&!writtenClips[frame.clip.clip].exchange(true,std::memory_order_relaxed)){
          if(frame.clip.clip<epic::reference::sword.size())logger().warn("EPIC_SWORD_POSE_WRITTEN clip={} automatic={} (visual verification required)",frame.clip.clip,!calibration);
          logger().warn("EPIC_WEAPON_POSE_WRITTEN name={} automatic={} (visual verification required)",swordPoses->catalog.entries()[frame.clip.clip].name,!calibration);
+         logger().info("EPIC_POSE_STAGE {}",only?"geometry-access":"controller-legacy");
         }
        }
       }
@@ -661,8 +661,52 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
    }
  }catch(...){}
 }
+
+LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnimationControllerPlayer,&ActorAnimationControllerPlayer::$applyToPose,void,
+ ::ApplyAnimationContext const& context,::RenderParams& params,BoneMap& dest,float weight){
+ struct Depth{unsigned& d;explicit Depth(unsigned& v):d(v){++d;}~Depth(){--d;}} guard(controllerDepth);
+ origin(context,params,dest,weight);
+ if(controllerDepth!=1||!enabled.load(std::memory_order_acquire))return;
+ try{
+  auto* actor=params.mActor;
+  if(!actor||!actor->hasRuntimeID()||!actor->isAlive()||!std::isfinite(weight)||weight<=0)return;
+  captureMob(*actor,dest);
+  if(!geometryPath.load(std::memory_order_acquire))applyCombatPose(actor,dest);
+ }catch(...){}
+}
+// The SDK exposes the geometry bone vector separately from individual
+// controller players. Use this consumer boundary instead of injecting
+// between partial controller evaluations. Its call order and downstream
+// matrix consumption still need engine verification, not just compilation.
+LL_TYPE_INSTANCE_HOOK(GeometryPose,ll::memory::HookPriority::Normal,ClientAnimationComponent,&ClientAnimationComponent::getBoneOrientationsFromGeometry,std::vector<::BoneOrientation>&,
+ ::DataDrivenGeometry const& sourceGeo){
+ struct Depth{unsigned& d;explicit Depth(unsigned& v):d(v){++d;}~Depth(){--d;}} guard(geometryDepth);
+ auto& bones=origin(sourceGeo);
+ if(geometryDepth!=1||controllerDepth||!enabled.load()||!geometryPath.load())return bones;
+ try{
+  auto& params=*mRenderParams;auto* actor=params.mActor;
+  if(!actor||!actor->hasRuntimeID()||!actor->isAlive())return bones;
+  auto& dest=*mBoneOrientations;
+  auto found=std::find_if(dest.begin(),dest.end(),[&](auto const& pair){return std::addressof(pair.second)==std::addressof(bones);});
+  if(found==dest.end())return bones;
+  epic::preview::Identity id{static_cast<std::uint64_t>(actor->getRuntimeID().rawID),static_cast<int>(actor->getDimensionId())};
+  static thread_local epic::render::Frame active;
+  if(!renderMailbox.read(id,generation.load(),std::chrono::steady_clock::now(),active))return bones;
+  // Repeated geometry requests can share one component update. Avoid
+  // blending from our own previously written pose on every mesh request.
+  struct Stamp{epic::preview::Identity id{};unsigned generation{};int hierarchy{-1};int64 frame{};std::optional<epic::render::Time> started;bool valid{};};
+  static thread_local Stamp previous;
+  auto hierarchy=static_cast<int>(found->first);auto frame=static_cast<int64>(mLastUpdateFrame);
+  if(previous.valid&&previous.id==id&&previous.generation==active.generation&&previous.hierarchy==hierarchy&&previous.frame==frame&&previous.started==active.started)return bones;
+  previous={id,active.generation,hierarchy,frame,active.started,true};
+  if(!geometryObserved.exchange(true))logger().info("EPIC_GEOMETRY_CONSUMER matched active player, hierarchy={}, update={}",hierarchy,frame);
+  applyCombatPose(actor,dest,&bones);
+ }catch(...){}
+ return bones;
+}
 class Mod{
- bool tickInstalled=false,swingInstalled=false,attackInstalled=false,poseInstalled=false,skeletalInstalled=false,hostAttackInstalled=false,hostTickInstalled=false;
+ bool tickInstalled=false,swingInstalled=false,attackInstalled=false,poseInstalled=false,geometryInstalled=false,skeletalInstalled=false,hostAttackInstalled=false,hostTickInstalled=false;
+ bool legacyController=false;
  bool requestHostSword=false;
  std::unique_ptr<epic::cache::IndexedLibrary> assets;
  // Reproduce the measured 17-bone stock profile and run all three original
@@ -739,6 +783,7 @@ class Mod{
      }
      bool passed=preflightSword(*candidate);
      bool disabled=std::filesystem::exists(file.parent_path()/L"disable-sword-preview.flag");
+     legacyController=std::filesystem::exists(file.parent_path()/L"legacy-controller-pose.flag");
      if(disabled)profile.reset();
      bool automatic=passed&&!disabled&&!profile.has_value();
      worldProbe=std::filesystem::exists(file.parent_path()/L"world-hitbox-probe.flag");
@@ -775,10 +820,10 @@ class Mod{
  }
 public:
  static Mod& instance(){static Mod m;return m;}
- bool load(){logger().info("EpicFight experimental sword combat r11: connected rigid torso, anatomical limbs and dense preflight; gameplay unverified");return true;}
+ bool load(){logger().info("EpicFight experimental sword combat r12: geometry-consumer pose application; gameplay unverified");return true;}
  bool enable(){
    if(tickInstalled&&swingInstalled&&attackInstalled&&poseInstalled)return true;
-   if(tickInstalled||swingInstalled||attackInstalled||poseInstalled||skeletalInstalled||hostAttackInstalled||hostTickInstalled){logger().warn("Epic Fight: partial hook state; disable before retrying");return false;}
+   if(tickInstalled||swingInstalled||attackInstalled||poseInstalled||geometryInstalled||skeletalInstalled||hostAttackInstalled||hostTickInstalled){logger().warn("Epic Fight: partial hook state; disable before retrying");return false;}
    try{
       if(!versionOK()){logger().warn("Unsupported runtime; no hooks installed");return true;}
       loadAssets();
@@ -790,6 +835,15 @@ public:
       attackInstalled=true;
       if(ControllerPose::hook(true)!=0){logger().error("Controller pose hook unavailable; reverting observer");if(!disable())logger().error("Epic Fight: hook rollback incomplete");return false;}
       poseInstalled=true;
+      if(!legacyController){
+       if(GeometryPose::hook(true)!=0){
+        logger().error("Epic Fight: geometry pose hook unavailable; no automatic fallback to the broken controller renderer");
+        geometryPath.store(true);requestHostSword=false;
+       }else{
+        geometryInstalled=true;geometryPath.store(true);
+        logger().info("EPIC_RENDER_PATH geometry-access; controller writes disabled");
+       }
+      }else {geometryPath.store(false);logger().warn("EPIC_RENDER_PATH legacy-controller (explicit local opt-in)");}
       if(requestHostSword&&swordPoses){
        if(HostPlayerTick::hook(true)==0){
         hostTickInstalled=true;
@@ -801,7 +855,7 @@ public:
        if(SkeletalPose::hook(true)==0)skeletalInstalled=true;
        else logger().warn("Epic Fight: optional skeletal capture hook unavailable; controller capture remains enabled");
       }
-      renderObserved.store(false);acceptedSwings.store(0);acceptedTargetAttacks.store(0);combatTraceMask.store(0);generation.fetch_add(1);enabled=true;return true;
+      renderObserved.store(false);geometryObserved.store(false);acceptedSwings.store(0);acceptedTargetAttacks.store(0);combatTraceMask.store(0);generation.fetch_add(1);enabled=true;return true;
    }catch(...){disable();return false;}
  }
  bool disable(){
@@ -810,6 +864,7 @@ public:
    if(hostTickInstalled){if(HostPlayerTick::unhook(true))hostTickInstalled=false;else ok=false;}
    if(skeletalInstalled){if(SkeletalPose::unhook(true))skeletalInstalled=false;else ok=false;}
    {std::lock_guard lock(mobMutex);mobBudget.reset();}
+   if(geometryInstalled){if(GeometryPose::unhook(true))geometryInstalled=false;else ok=false;}
    if(poseInstalled){if(ControllerPose::unhook(true))poseInstalled=false;else ok=false;}
    if(attackInstalled){if(TargetAttack::unhook(true))attackInstalled=false;else ok=false;}
    if(swingInstalled){if(PlayerSwing::unhook(true))swingInstalled=false;else ok=false;}

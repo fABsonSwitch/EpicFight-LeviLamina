@@ -49,7 +49,7 @@ jobs:
             'HumanoidMobRenderer.h' = 'render\(|renderModel|setupAnim|\$render'
             'ActorAnimationController.h' = 'animate|update|tick|bone|pose'
             'ActorAnimationPlayer.h' = 'applyToPose|buildBoneToPartMapping'
-            'ClientAnimationComponent.h' = 'applyToPose|animate|update|BoneOrientation'
+            'ClientAnimationComponent.h' = 'applyToPose|animate|update|BoneOrientation|prepRenderParamsForActorRendering'
             'BoneOrientationTransform.h' = 'rotation|translation|scale|TypedStorage'
             'ApplyAnimationContext.h' = 'actor|Actor|TypedStorage'
             'ActorSkeletalAnimationPlayer.h' = 'applyToPose|\$applyToPose'
