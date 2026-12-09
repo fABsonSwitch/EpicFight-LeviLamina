@@ -28,6 +28,16 @@ int main(){
  auto rot=[&](unsigned i){auto v=out.rotation[i];return adapter::euler({v[0]*profile.radiansPerUnit,v[1]*profile.radiansPerUnit,v[2]*profile.radiansPerUnit});};
  auto actual=pose::multiply(rot(0),rot(1));auto expected=adapter::euler({0,std::numbers::pi/4,0});
  for(unsigned i=0;i<16;++i)assert(std::abs(actual.m[i]-expected.m[i])<1e-6);
+ // Stock root yaw remains untouched and is not subtracted from the
+ // intended combat pose.
+ std::istringstream anchorProfile("EFRP1 1 degrees 1 0 0 0 1 0 0 0 1 2 root -1 - waist 0 Arm");
+ auto anchored=adapter::load(anchorProfile,two);anchored.anchorStockRoot=true;
+ std::array<adapter::Bone,2> baseBones{{{"root",-1,{0,0,0,0,40,0,1,1,1},{}},{"waist",0,{},{}}}};
+ std::array<pose::Matrix,2> basePose{adapter::euler({.4,0,0}),{}};
+ assert(adapter::evaluate(anchored,baseBones,basePose,out));
+ assert(!out.write[0]&&out.write[1]);
+ assert(std::abs(out.rotation[1][0]-.4/anchored.radiansPerUnit)<1e-4);
+ assert(std::abs(out.rotation[1][1])<1e-4);
  for(double y:{-std::numbers::pi/2,0.,std::numbers::pi/2}){
   auto a=adapter::angles(adapter::euler({.3,y,.5}));assert(a);
  }

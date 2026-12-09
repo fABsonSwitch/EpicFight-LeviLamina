@@ -46,11 +46,11 @@ struct Output{
 // The parent may still move a child naturally through normal hierarchy rules.
 inline bool evaluate(std::span<const BoneMapping> map,std::span<const Matrix> stock,
                      std::span<const Matrix> sourceSkin,Matrix const& sourceToTarget,
-                     Ownership ownership,Output& output){
+                     Ownership ownership,Output& output,Matrix const& modelAnchor={}){
  const auto n=map.size();
  if(!n||n>rig::maxJoints||stock.size()!=n)return false;
  constexpr std::uint16_t allowed=torso|head|rightArm|leftArm|rightLeg|leftLeg|root;
- auto basis=rotation(sourceToTarget,true);if(!basis)return false;
+ auto basis=rotation(sourceToTarget,true);auto anchor=rotation(modelAnchor);if(!basis||!anchor)return false;
  // The basis is pure orthogonal, including optional handedness conversion.
  for(unsigned i=0;i<16;++i)if(std::abs(sourceToTarget.m[i]-basis->m[i])>1e-5)return false;
  if(ownership.bones&~allowed)return false;
@@ -67,7 +67,7 @@ inline bool evaluate(std::span<const BoneMapping> map,std::span<const Matrix> st
    auto rest=rotation(m.targetRestGlobal);
    auto original=rotation(stock[i]);
    if(!src||!rest||!original)return false;
-   auto desired=pose::multiply(pose::multiply(pose::multiply(*basis,*src),inverseBasis),*rest);
+   auto desired=pose::multiply(*anchor,pose::multiply(pose::multiply(pose::multiply(*basis,*src),inverseBasis),*rest));
    if(m.parent>=0){
     auto parent=rotation(candidate.global[static_cast<std::size_t>(m.parent)]);
     if(!parent)return false;

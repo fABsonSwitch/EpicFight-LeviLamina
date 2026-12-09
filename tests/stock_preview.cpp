@@ -6,7 +6,7 @@ int main(){
  std::array<H,17> b{{{"rightitem",6},{"head",5},{"root",-1},{"waist",2},{"leftleg",3},{"body",3},{"rightarm",5},{"leftarm",5},{"leftitem",7},{"rightleg",3},{"cape",5},{"jacket",5},{"leftpants",4},{"rightpants",9},{"leftsleeve",7},{"rightsleeve",6},{"hat",1}}};
  rig::Rig r;r.name="entity/biped";
  for(auto const& m:stockpreview::mapping)if(!m.source.empty()){rig::Joint j;j.name=m.source;j.sourceId=static_cast<unsigned>(r.joints.size());r.joints.push_back(j);}
- auto p=stockpreview::make(b,r);assert(p&&p->bones.size()==17&&p->slot==1&&p->basis.m[0]==-1);
+ auto p=stockpreview::make(b,r);assert(p&&p->bones.size()==17&&p->slot==1&&p->basis.m[0]==-1&&p->anchorStockRoot&&p->bones[0].name=="root"&&p->bones[0].source<0);
  std::array<hierarchy::Bone,17> names{};
  for(std::size_t i=0;i<17;++i)names[i]={p->bones[i].name,p->bones[i].parent};
  hierarchy::Parents order{};assert(hierarchy::order(b,names,order));
@@ -17,6 +17,7 @@ int main(){
  auto arm=std::find_if(r.joints.begin(),r.joints.end(),[](auto const& j){return j.name=="Arm_R";});
  assert(arm!=r.joints.end());skin[arm->sourceId]=adapter::euler({.4,0,0});
  adapter::Result out;assert(adapter::evaluate(*p,input,skin,out));
+ assert(!out.write[0]);
  bool moved=false;for(std::size_t i=0;i<17;++i)if(names[i].name=="rightarm"){assert(out.write[i]);moved=std::abs(out.rotation[i][0])>1;}
  assert(moved);
  // Regression: actual source sword weapon socket drift exceeded 1e-5

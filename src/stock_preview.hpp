@@ -10,7 +10,8 @@ namespace epic::stockpreview {
 // Euler convention and resulting visual playback remain unverified.
 struct Mapping{std::string_view target,source;};
 inline constexpr std::array<Mapping,17> mapping{{
- {"root","Root"},{"waist","Torso"},{"body","Chest"},{"head","Head"},
+ // Keep the stock root (different pivot from Java pelvis); use waist/legs instead.
+ {"root",""},{"waist","Torso"},{"body","Chest"},{"head","Head"},
  {"rightleg","Thigh_R"},{"leftleg","Thigh_L"},{"rightarm","Arm_R"},{"leftarm","Arm_L"},
  {"rightitem","Tool_R"},{"leftitem","Tool_L"},{"cape",""},{"jacket",""},
  {"leftpants",""},{"rightpants",""},{"leftsleeve",""},{"rightsleeve",""},{"hat",""}
@@ -42,7 +43,7 @@ inline std::optional<adapter::Profile> make(std::span<const hierarchy::Bone> tar
  if(!namedParent("rightitem","rightarm")||!namedParent("leftitem","leftarm")||
     !namedParent("rightarm","body")||!namedParent("leftarm","body")||
     !namedParent("head","body")||!namedParent("waist","root"))return {};
- adapter::Profile p;p.slot=1;p.radiansPerUnit=std::numbers::pi/180.;
+ adapter::Profile p;p.slot=1;p.radiansPerUnit=std::numbers::pi/180.;p.anchorStockRoot=true;
  p.basis.m[0]=-1;
  for(std::size_t j=0;j<n;++j){
   int found=-1;
@@ -129,7 +130,7 @@ inline std::optional<adapter::Profile> makeCompatible(std::span<const adapter::B
  };
  // Every mapped core channel must have the measured stock rest transform
  // and direct parent; extra joints must not interpose in these chains.
- for(auto const& m:mapping)if(!m.source.empty()){
+ for(auto const& m:mapping)if(!m.source.empty()||m.target=="root"){
   auto i=find(m.target);if(i<0)return {};
   auto e=std::find_if(stockEdges.begin(),stockEdges.end(),[&](auto const& v){return v.name==m.target;});
   if(e==stockEdges.end())return {};
@@ -142,7 +143,7 @@ inline std::optional<adapter::Profile> makeCompatible(std::span<const adapter::B
    if(!std::isfinite(b.current[j])||(j>=6&&std::abs(b.current[j]-1)>.001f))return {};
   }
  }
- adapter::Profile p;p.slot=1;p.radiansPerUnit=std::numbers::pi/180.;p.basis.m[0]=-1;
+ adapter::Profile p;p.slot=1;p.radiansPerUnit=std::numbers::pi/180.;p.anchorStockRoot=true;p.basis.m[0]=-1;
  for(std::size_t j=0;j<n;++j){
   int found=-1;
   for(std::size_t i=0;i<n;++i)if(inverse[i]<0&&(target[i].parent<0||inverse[static_cast<std::size_t>(target[i].parent)]>=0)){found=static_cast<int>(i);break;}
@@ -165,7 +166,7 @@ inline bool compatibleRest(adapter::Profile const& p,std::span<const adapter::Bo
   auto const& b=bones[i];
   for(auto v:b.rest)if(!std::isfinite(v))return false;
   for(auto v:b.current)if(!std::isfinite(v))return false;
-  if(p.bones[i].source<0)continue;
+  if(p.bones[i].source<0&&p.bones[i].name!="root")continue;
   for(unsigned j=3;j<6;++j)if(std::abs(b.rest[j])>.001f)return false;
   for(unsigned j=6;j<9;++j)if(std::abs(b.rest[j]-1)>.001f||std::abs(b.current[j]-1)>.001f)return false;
  }
@@ -194,37 +195,41 @@ inline std::optional<pose::Matrix> alignDirections(pose::Vec from,pose::Vec to){
  return pose::matrix({{}, {axis.x,axis.y,axis.z,1+d},{1,1,1}});
 }
 struct RigidArms{
- std::array<std::size_t,2> arm{},tool{};
- std::array<pose::Vec,2> bindDirection{};
+ std::array<std::size_t,4> arm{},tool{};
+ std::array<pose::Vec,4> bindDirection{},distalLocal{};
 };
 inline std::optional<RigidArms> rigidArms(rig::Rig const& r){
  if(r.name!="entity/biped")return {};
  RigidArms out;
- for(unsigned side=0;side<2;++side){
+ for(unsigned side=0;side<4;++side){
   auto find=[&](std::string_view name){return std::find_if(r.joints.begin(),r.joints.end(),[&](auto const& j){return j.name==name;});};
-  auto a=find(side==0?"Arm_R":"Arm_L"),t=find(side==0?"Tool_R":"Tool_L");
+  auto a=find(side==0?"Arm_R":side==1?"Arm_L":side==2?"Thigh_R":"Thigh_L"),t=find(side==0?"Tool_R":side==1?"Tool_L":side==2?"Leg_R":"Leg_L");
   if(a==r.joints.end()||t==r.joints.end()||a->sourceId>=r.joints.size()||t->sourceId>=r.joints.size())return {};
   auto ab=source::inverseAffine(a->inverseGlobalBind),tb=source::inverseAffine(t->inverseGlobalBind);
   if(!ab||!tb)return {};
-  auto d=pose::transformPoint(*tb,{})-pose::transformPoint(*ab,{});
+  auto proximal=pose::transformPoint(*ab,{}),distal=pose::transformPoint(*tb,{});
+  // Source biped's upper/lower leg segments are equal length; the Leg
+  // joint is at the knee. Extrapolate its bind position to the ankle.
+  if(side>=2){distal=distal+(distal-proximal);out.distalLocal[side]=pose::transformPoint(t->inverseGlobalBind,distal);}
+  auto d=distal-proximal;
   if(!collision::finite(d)||collision::dot(d,d)<.01)return {};
   out.arm[side]=static_cast<std::size_t>(a-r.joints.begin());out.tool[side]=static_cast<std::size_t>(t-r.joints.begin());out.bindDirection[side]=d;
  }
  return out;
 }
 inline bool projectRigidArms(RigidArms const& map,rig::Rig const& r,rig::Sample& sample){
- std::array<pose::Matrix,2> projected{};
- for(unsigned side=0;side<2;++side){
+ std::array<pose::Matrix,4> projected{};
+ for(unsigned side=0;side<4;++side){
   auto a=map.arm[side],t=map.tool[side];if(a>=r.joints.size()||t>=r.joints.size())return false;
   auto id=r.joints[a].sourceId;if(id>=r.joints.size())return false;
   auto rot=retarget::rotation(sample.skin[id],false,true);if(!rot)return false;
   auto from=pose::transformPoint(*rot,map.bindDirection[side]);
-  auto to=pose::transformPoint(sample.model[t],{})-pose::transformPoint(sample.model[a],{});
+  auto to=pose::transformPoint(sample.model[t],map.distalLocal[side])-pose::transformPoint(sample.model[a],{});
   auto correction=alignDirections(from,to);
   // A folded arm has no stable direction; retain its original rotation.
   projected[side]=correction?pose::multiply(*correction,*rot):*rot;
  }
- for(unsigned side=0;side<2;++side)sample.skin[r.joints[map.arm[side]].sourceId]=projected[side];
+ for(unsigned side=0;side<4;++side)sample.skin[r.joints[map.arm[side]].sourceId]=projected[side];
  return true;
 }
 // Single-entry per-render-thread profile cache. Own names and rest data;

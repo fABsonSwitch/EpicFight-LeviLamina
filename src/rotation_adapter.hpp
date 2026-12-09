@@ -22,7 +22,7 @@ inline std::optional<Vec> angles(Matrix const& m){
  return out;
 }
 struct Entry{std::string name;int parent{-1},source{-1};};
-struct Profile{unsigned slot{};double radiansPerUnit{1};Matrix basis{};std::vector<Entry> bones;};
+struct Profile{unsigned slot{};double radiansPerUnit{1};Matrix basis{};std::vector<Entry> bones;bool anchorStockRoot{};};
 // EFRP1 slot (0..2), units (degrees/radians), 9 row-major basis values,
 // bone count, then name parent source-joint (or -), in target array order.
 inline Profile load(std::istream& in,rig::Rig const& rig){
@@ -74,7 +74,9 @@ inline bool evaluate(Profile const& p,std::span<const Bone> bones,std::span<cons
  // rightArm here is an internal gate for explicitly selected profile bones,
  // not an assertion that every selected target is an arm.
  retarget::Output output;
- if(!retarget::evaluate({map.data(),n},{stock.data(),n},skin,p.basis,{Owner::stock,Owner::stock,Owner::epic,rightArm},output))return false;
+ Matrix anchor;
+ if(p.anchorStockRoot){if(p.bones[0].name!="root"||p.bones[0].parent!=-1||p.bones[0].source>=0)return false;anchor=stockGlobal[0];}
+ if(!retarget::evaluate({map.data(),n},{stock.data(),n},skin,p.basis,{Owner::stock,Owner::stock,Owner::epic,rightArm},output,anchor))return false;
  // Blend in model space, then solve the local rotation relative to the
  // ACTUAL blended parent. Independent local blending of opposing rotations
  // creates a visibly incorrect intermediate held-item orientation.
