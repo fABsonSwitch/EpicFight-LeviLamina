@@ -99,12 +99,20 @@ struct HostSlot{
 static std::array<HostSlot,32> hostSlots{};
 static thread_local bool hostReplay=false;
 static HostSlot* hostSlot(epic::preview::Identity id,bool create){
- auto now=std::chrono::steady_clock::now();HostSlot* free=nullptr;
+ if(!id.actor)return nullptr;
+ auto now=std::chrono::steady_clock::now();HostSlot* free=nullptr;HostSlot* match=nullptr;
  for(auto& slot:hostSlots){
-  if(slot.identity.actor&&now-slot.last>std::chrono::seconds(5))slot={};
-  if(slot.identity==id){slot.last=now;return &slot;}
+  // A transfer must cancel the previous dimension's pending strike, even
+  // when the destination has no slot. Preserve the state serial on reuse
+  // so an outstanding contact cannot match a recycled slot accidentally.
+  if(slot.identity.actor&&(now-slot.last>std::chrono::seconds(5)||
+     (slot.identity.actor==id.actor&&slot.identity.dimension!=id.dimension))){
+   slot.state.clear();slot.identity={};slot.last={};
+  }
+  if(slot.identity==id)match=&slot;
   if(!slot.identity.actor&&!free)free=&slot;
  }
+ if(match){match->last=now;return match;}
  if(!create||!free)return nullptr;
  free->identity=id;free->last=now;return free;
 }
