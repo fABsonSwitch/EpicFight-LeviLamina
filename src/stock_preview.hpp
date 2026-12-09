@@ -172,6 +172,61 @@ inline bool compatibleRest(adapter::Profile const& p,std::span<const adapter::Bo
  return true;
 }
 
+// Java's source has a separate articulated forearm (Hand_R/L). The stock
+// Bedrock arm is rigid. Project its model-space direction from the shoulder
+// pivot (Arm_R/L) to the tool socket, keeping upper-arm twist as far as
+// possible. This is a visual adaptation only: never mutate collider poses.
+// Retain each original tool skin matrix so parent compensation preserves
+// the intended global weapon orientation rather than applying elbow twice.
+inline std::optional<pose::Matrix> alignDirections(pose::Vec from,pose::Vec to){
+ using namespace collision;
+ auto a=std::sqrt(dot(from,from)),b=std::sqrt(dot(to,to));
+ if(!std::isfinite(a)||!std::isfinite(b)||a<1e-6||b<1e-6)return {};
+ from=from*(1/a);to=to*(1/b);
+ auto d=std::clamp(dot(from,to),-1.,1.);
+ auto axis=cross(from,to);
+ if(d>1-1e-10)return pose::Matrix{};
+ if(d< -1+1e-10){
+  auto ref=std::abs(from.x)<.8?Vec{1,0,0}:Vec{0,1,0};
+  axis=cross(from,ref);auto l=std::sqrt(dot(axis,axis));axis=axis*(1/l);
+  return pose::matrix({{}, {axis.x,axis.y,axis.z,0},{1,1,1}});
+ }
+ return pose::matrix({{}, {axis.x,axis.y,axis.z,1+d},{1,1,1}});
+}
+struct RigidArms{
+ std::array<std::size_t,2> arm{},tool{};
+ std::array<pose::Vec,2> bindDirection{};
+};
+inline std::optional<RigidArms> rigidArms(rig::Rig const& r){
+ if(r.name!="entity/biped")return {};
+ RigidArms out;
+ for(unsigned side=0;side<2;++side){
+  auto find=[&](std::string_view name){return std::find_if(r.joints.begin(),r.joints.end(),[&](auto const& j){return j.name==name;});};
+  auto a=find(side==0?"Arm_R":"Arm_L"),t=find(side==0?"Tool_R":"Tool_L");
+  if(a==r.joints.end()||t==r.joints.end()||a->sourceId>=r.joints.size()||t->sourceId>=r.joints.size())return {};
+  auto ab=source::inverseAffine(a->inverseGlobalBind),tb=source::inverseAffine(t->inverseGlobalBind);
+  if(!ab||!tb)return {};
+  auto d=pose::transformPoint(*tb,{})-pose::transformPoint(*ab,{});
+  if(!collision::finite(d)||collision::dot(d,d)<.01)return {};
+  out.arm[side]=static_cast<std::size_t>(a-r.joints.begin());out.tool[side]=static_cast<std::size_t>(t-r.joints.begin());out.bindDirection[side]=d;
+ }
+ return out;
+}
+inline bool projectRigidArms(RigidArms const& map,rig::Rig const& r,rig::Sample& sample){
+ std::array<pose::Matrix,2> projected{};
+ for(unsigned side=0;side<2;++side){
+  auto a=map.arm[side],t=map.tool[side];if(a>=r.joints.size()||t>=r.joints.size())return false;
+  auto id=r.joints[a].sourceId;if(id>=r.joints.size())return false;
+  auto rot=retarget::rotation(sample.skin[id],false,true);if(!rot)return false;
+  auto from=pose::transformPoint(*rot,map.bindDirection[side]);
+  auto to=pose::transformPoint(sample.model[t],{})-pose::transformPoint(sample.model[a],{});
+  auto correction=alignDirections(from,to);
+  // A folded arm has no stable direction; retain its original rotation.
+  projected[side]=correction?pose::multiply(*correction,*rot):*rot;
+ }
+ for(unsigned side=0;side<2;++side)sample.skin[r.joints[map.arm[side]].sourceId]=projected[side];
+ return true;
+}
 // Single-entry per-render-thread profile cache. Own names and rest data;
 // never retain actor/model pointers or string_views into engine storage.
 // Revalidate exact topology and bind transforms on every hit.

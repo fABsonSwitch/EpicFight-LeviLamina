@@ -71,6 +71,7 @@ struct SwordPoseAssets{
  epic::rig::Rig rig;
  epic::weaponpreview::Catalog catalog;
  std::size_t toolIndex{};
+ std::optional<epic::stockpreview::RigidArms> rigidArms;
 };
 // Protect immutable asset lifetime and the single local preview clock across
 // tick, swing and loader callbacks. No actor pointers survive callbacks.
@@ -541,7 +542,12 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
        bool matchedRest=(calibration||epic::stockpreview::compatibleRest(p,{input.data(),match->size()}));
        bool sampled=matchedRest&&frame.clip.clip<swordPoses->catalog.entries().size()&&
           epic::render::sampleFrame(frame,visualTime,swordPoses->rig,swordPoses->catalog.entries()[frame.clip.clip].pose,visualScratch);
-       bool evaluated=sampled&&epic::adapter::evaluate(p,{input.data(),match->size()},{visualScratch.skin.data(),frame.count},result);
+       auto time=epic::render::renderTime(frame,visualTime);
+       auto duration=epic::render::duration(frame.clip);
+       double weight=time&&duration?epic::render::blendWeight(*time,*duration):0.;
+       if(sampled&&!calibration&&swordPoses->rigidArms)
+        sampled=epic::stockpreview::projectRigidArms(*swordPoses->rigidArms,swordPoses->rig,visualScratch);
+       bool evaluated=sampled&&epic::adapter::evaluate(p,{input.data(),match->size()},{visualScratch.skin.data(),frame.count},result,weight);
        if(!matchedRest)trace(Trace::renderMap,"target rest validation failed");
        else if(!sampled)trace(Trace::renderSample,"source frame stale or sample failed");
        else if(!evaluated)trace(Trace::renderAdapter,"source rotation adapter rejected pose");
@@ -550,7 +556,7 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
          auto& target=*(*match)[static_cast<std::size_t>(targetOrder[i])].mTransform;
          std::memcpy(reinterpret_cast<std::byte*>(std::addressof(target))+p.slot*3*sizeof(float),result.rotation[i].data(),3*sizeof(float));
         }
-        if(!writtenClips[frame.clip.clip]){
+        if(weight>0&&!writtenClips[frame.clip.clip]){
          writtenClips[frame.clip.clip]=true;
          if(frame.clip.clip<epic::reference::sword.size())logger().warn("EPIC_SWORD_POSE_WRITTEN clip={} automatic={} (visual verification required)",frame.clip.clip,!calibration);
          logger().warn("EPIC_WEAPON_POSE_WRITTEN name={} automatic={} (visual verification required)",swordPoses->catalog.entries()[frame.clip.clip].name,!calibration);
@@ -618,7 +624,7 @@ class Mod{
    unsigned accepted=0;
    for(unsigned j=0;j<=60;++j){
     auto t=static_cast<float>(phase.duration*j/60.);
-    if(epic::rig::evaluate(a.rig,clip,t,scratch)&&epic::adapter::evaluate(*p,ordered,{scratch.skin.data(),a.rig.joints.size()},result))++accepted;
+    if(epic::rig::evaluate(a.rig,clip,t,scratch)&&(!a.rigidArms||epic::stockpreview::projectRigidArms(*a.rigidArms,a.rig,scratch))&&epic::adapter::evaluate(*p,ordered,{scratch.skin.data(),a.rig.joints.size()},result))++accepted;
    }
    bool swept=epic::sweep::collect(a.rig,clip,a.toolIndex,phase,phase.preDelay,phase.contact,1,0,identity,scratch,boxes)&&boxes.count>0;
    logger().info("EPIC_SWORD_PREFLIGHT clip={} mappedSamples={}/61 sweep={}",i,accepted,swept);
@@ -635,7 +641,7 @@ class Mod{
      auto biped=std::find_if(rigs.begin(),rigs.end(),[](auto const& rig){return rig.name=="entity/biped";});
      if(biped==rigs.end())throw std::runtime_error("source biped missing");
      auto tool=epic::sweep::toolIndex(*biped);if(!tool)throw std::runtime_error("source weapon socket missing");
-     auto candidate=std::make_unique<SwordPoseAssets>();candidate->rig=std::move(*biped);candidate->toolIndex=*tool;
+     auto candidate=std::make_unique<SwordPoseAssets>();candidate->rig=std::move(*biped);candidate->toolIndex=*tool;candidate->rigidArms=epic::stockpreview::rigidArms(candidate->rig);
      for(auto const& joint:candidate->rig.joints)
        logger().info("Epic Fight: source joint {} id={} parent={}",joint.name,joint.sourceId,joint.parent);
      constexpr std::array<std::string_view,3> names{"biped/combat/sword_auto1","biped/combat/sword_auto2","biped/combat/sword_auto3"};

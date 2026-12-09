@@ -73,6 +73,13 @@ int main(){
  auto right=index("rightarm");extended[right].parent=17;assert(!stockpreview::makeCompatible(extended,r));
  extended[right].parent=index("body");extended[right].rest[0]+=.5f;assert(!stockpreview::makeCompatible(extended,r));
 
+ // Rigid projection rotates the complete arm direction, including an
+ // opposite endpoint, without modifying source collider samples.
+ auto align=stockpreview::alignDirections({0,-1,0},{1,0,0});assert(align);
+ auto end=pose::transformPoint(*align,{0,-1,0});assert(std::abs(end.x-1)<1e-6&&std::abs(end.y)<1e-6);
+ auto opposite=stockpreview::alignDirections({0,-1,0},{0,1,0});assert(opposite);
+ assert(std::abs(pose::transformPoint(*opposite,{0,-1,0}).y-1)<1e-6);
+ assert(!stockpreview::alignDirections({},{1,0,0}));
  // Cache owns its keys, validates rest changes, and never reuses stale
  // mappings when the world/mod generation or current pose changes.
  extended[right].rest[0]-=.5f;

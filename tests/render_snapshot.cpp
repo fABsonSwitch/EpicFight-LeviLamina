@@ -2,6 +2,11 @@
 #include <cassert>
 using namespace epic;
 int main(){
+ assert(render::blendWeight(0,.6)==0&&render::blendWeight(.6,.6)==0);
+ assert(render::blendWeight(.2,.6)==1);
+ assert(std::abs(render::blendWeight(.0375,.6)-.5)<1e-8);
+ assert(std::abs(render::blendWeight(.54,.6)-.5)<1e-8);
+ assert(render::blendWeight(0,0)==0);
  render::Mailbox mail;render::Frame frame;preview::Identity id{7,0};
  auto now=render::Time{}+std::chrono::seconds(1);
  auto rot=*pose::matrix({{}, {0,0,std::sqrt(.5),std::sqrt(.5)}, {1,1,1}});

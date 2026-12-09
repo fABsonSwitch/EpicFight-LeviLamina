@@ -60,6 +60,15 @@ inline std::optional<float> renderTime(Frame const& f,Time now){
  double partial=std::clamp(std::chrono::duration<double>(now-f.published).count(),0.,.05);
  return static_cast<float>(std::min(*length,static_cast<double>(f.clip.seconds)+partial));
 }
+// Smooth visual transitions only; leave original attack/contact times
+// and authoritative collider samples unchanged. The first frame is stock,
+// then the source pose is blended in and back out with zero endpoint slope.
+inline double blendWeight(double seconds,double duration){
+ if(!std::isfinite(seconds)||!std::isfinite(duration)||duration<=0)return 0;
+ auto in=std::min(.075,duration*.25),out=std::min(.12,duration*.25);
+ auto t=std::clamp(std::min(seconds/in,(duration-seconds)/out),0.,1.);
+ return t*t*(3-2*t);
+}
 inline bool sampleFrame(Frame const& f,Time now,rig::Rig const& r,rig::BoundClip const& clip,rig::Sample& scratch){
  auto t=renderTime(f,now);
  if(!t||!f.count||f.count!=r.joints.size())return false;

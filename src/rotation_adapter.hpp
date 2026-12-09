@@ -52,7 +52,8 @@ struct Bone{std::string_view name;int parent;std::array<float,9> current,rest;};
 struct Result{std::array<std::array<float,3>,rig::maxJoints> rotation{};std::array<bool,rig::maxJoints> write{};};
 // Transactional rotation-only output; do not alter other slots or unmapped
 // bones. Profiles are opt-in and must match the entire target hierarchy.
-inline bool evaluate(Profile const& p,std::span<const Bone> bones,std::span<const Matrix> skin,Result& result){
+inline bool evaluate(Profile const& p,std::span<const Bone> bones,std::span<const Matrix> skin,Result& result,double weight=1.){
+ if(!std::isfinite(weight)||weight<0||weight>1)return false;
  auto n=bones.size();if(n!=p.bones.size()||!n||n>rig::maxJoints||p.slot>2||!std::isfinite(p.radiansPerUnit)||p.radiansPerUnit<=0)return false;
  std::array<retarget::BoneMapping,rig::maxJoints> map{};
  std::array<Matrix,rig::maxJoints> stock{},rest{};
@@ -74,7 +75,15 @@ inline bool evaluate(Profile const& p,std::span<const Bone> bones,std::span<cons
  retarget::Output output;
  if(!retarget::evaluate({map.data(),n},{stock.data(),n},skin,p.basis,{Owner::stock,Owner::stock,Owner::epic,rightArm},output))return false;
  for(std::size_t i=0;i<n;++i)if(p.bones[i].source>=0){
-  auto a=angles(output.local[i]);if(!a)return false;
+  if(weight==0)continue;
+  auto desired=output.local[i];
+  if(weight<1){
+   auto a=source::decompose(stock[i]),b=source::decompose(desired);
+   if(!a||!b)return false;
+   auto blended=pose::interpolate(*a,*b,weight);if(!blended)return false;
+   auto m=source::sourceMatrix(*blended);if(!m)return false;desired=*m;
+  }
+  auto a=angles(desired);if(!a)return false;
   candidate.rotation[i]={static_cast<float>(a->x/p.radiansPerUnit),static_cast<float>(a->y/p.radiansPerUnit),static_cast<float>(a->z/p.radiansPerUnit)};
   for(float v:candidate.rotation[i])if(!std::isfinite(v))return false;
   candidate.write[i]=true;
