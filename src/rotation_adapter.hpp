@@ -72,7 +72,35 @@ inline Profile load(std::istream& in,rig::Rig const& rig){
  return p;
 }
 struct Bone{std::string_view name;int parent;std::array<float,9> current,rest;};
-struct Result{std::array<std::array<float,3>,rig::maxJoints> rotation{};std::array<bool,rig::maxJoints> write{};};
+struct Result{std::array<std::array<float,3>,rig::maxJoints> rotation{};std::array<bool,rig::maxJoints> write{};float rootHeightOffset{};};
+// Mojang stock humanoid geometry: feet are 12 pixels below hip pivots,
+// and the 4x4 pixel sole extends two pixels either side of its centre.
+// Compare the *actual blended* rigid-leg support against the stock pose.
+// This is a render-only vertical adjustment, not world movement or IK.
+inline double soleHeight(Matrix const& root,Matrix const& leg,Vec hip){
+ double lowest=1e9;
+ for(double x:{-2.,2.})for(double y:{-12.,0.})for(double z:{-2.,2.}){
+  auto v=pose::transformPoint(root,hip)+pose::transformPoint(leg,{x,y,z});
+  lowest=std::min(lowest,v.y);
+ }
+ return lowest;
+}
+inline float groundedHeight(Profile const& p,std::span<const Bone> bones,
+ std::span<const Matrix> stock,std::span<const Matrix> blended){
+ if(!p.anchorStockRoot||p.slot!=1||bones.empty()||stock.size()!=bones.size()||blended.size()!=bones.size())return 0;
+ double a=1e9,b=1e9;unsigned legs=0;
+ for(std::size_t i=1;i<bones.size();++i){
+  auto const& e=p.bones[i];if(e.name!="rightleg"&&e.name!="leftleg")continue;
+  if(e.parent!=0||e.source<0)return 0;
+  auto const& t=bones[i].current;auto const& rest=bones[i].rest;
+  for(unsigned j=0;j<3;++j)if(!std::isfinite(t[j])||std::abs(t[j]-rest[j])>.001)return 0;
+  Vec hip{rest[0],rest[1],rest[2]};
+  if(!collision::finite(hip)||std::abs(hip.y-12)>.001||std::abs(hip.z)>.001||std::abs(std::abs(hip.x)-1.9)>.001)return 0;
+  a=std::min(a,soleHeight(stock[0],stock[i],hip));
+  b=std::min(b,soleHeight(blended[0],blended[i],hip));++legs;
+ }
+ return legs==2&&std::isfinite(a)&&std::isfinite(b)?static_cast<float>(std::clamp(a-b,-3.,3.)):0.f;
+}
 // Called only within the same actor, clip instance, hierarchy and generation.
 inline void maintainContinuity(Result& next,Result const& previous,std::size_t n,double unit){
  if(!std::isfinite(unit)||unit<=0||n>rig::maxJoints)return;
@@ -136,6 +164,7 @@ inline bool evaluate(Profile const& p,std::span<const Bone> bones,std::span<cons
   for(float v:candidate.rotation[i])if(!std::isfinite(v))return false;
   candidate.write[i]=true;
  }
+ if(weight>0)candidate.rootHeightOffset=groundedHeight(p,bones,{stockGlobal.data(),n},{blendedGlobal.data(),n});
  result=candidate;return true;
 }
 }

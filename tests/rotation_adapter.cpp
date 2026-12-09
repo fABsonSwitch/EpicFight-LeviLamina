@@ -49,6 +49,21 @@ int main(){
  assert(std::abs(selected.y-rad(91))<1e-7);
  auto check2=adapter::euler(selected);
  for(unsigned i=0;i<16;++i)assert(std::abs(check2.m[i]-target2.m[i])<1e-7);
+ // A 30-degree rigid leg lifts its sole compared with the neutral
+ // stance. Keep the lowest sole at the original support height.
+ adapter::Profile feet;feet.slot=1;feet.anchorStockRoot=true;
+ feet.bones={{"root",-1,-1},{"rightleg",0,0},{"leftleg",0,1}};
+ std::array<adapter::Bone,3> footBones{};
+ for(unsigned i=0;i<3;++i){footBones[i].name=feet.bones[i].name;footBones[i].parent=feet.bones[i].parent;}
+ footBones[1].rest=footBones[1].current={-1.9f,12,0,0,0,0,1,1,1};
+ footBones[2].rest=footBones[2].current={1.9f,12,0,0,0,0,1,1,1};
+ std::array<pose::Matrix,3> neutral{},lift{};
+ lift[1]=lift[2]=adapter::euler({rad(30),0,0});
+ assert(std::abs(adapter::groundedHeight(feet,footBones,neutral,neutral))<1e-6);
+ auto correction=adapter::groundedHeight(feet,footBones,neutral,lift);
+ assert(std::abs(correction-(-12+12*std::cos(rad(30))+2*std::sin(rad(30))))<1e-6);
+ lift[2]={};assert(std::abs(adapter::groundedHeight(feet,footBones,neutral,lift))<1e-6);
+ footBones[1].current[1]=11;assert(adapter::groundedHeight(feet,footBones,neutral,lift)==0);
  for(double y:{-std::numbers::pi/2,0.,std::numbers::pi/2}){
   auto a=adapter::angles(adapter::euler({.3,y,.5}));assert(a);
  }

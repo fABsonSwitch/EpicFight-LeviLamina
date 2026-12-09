@@ -52,3 +52,6 @@ The new opt-in path is enabled only by creating an empty resources/experimental-
 
 ### Immediate first pose and native adapter checks
 An accepted swing now publishes the original clip's initial pose before the next tick; this does not advance the recovery clock. Switching either held item identifier cancels pending local animation even if the replacement belongs to the same weapon family. The native build must resolve a concrete actor AABB and yaw adapter at compile time instead of silently compiling a no-op world collision provider. These changes do not certify visual playback or the actual server damage dispatch path.
+
+### R7: grounded visual support
+The stock geometry root pivot is at ground level, not at the neck (the measured raw root translation includes the engine's -24 pixel offset). Source Java pelvis/leg articulation differs from the stock rigid cubes. The adapter computes the lowest rendered leg-cube corner relative to the native pose and applies at most 3 pixels of visual root Y correction for grounded basic sword attacks on validated automatic profiles. No horizontal source lunge is transferred, no physics or hitbox is moved. Original pelvis movement and exact foot planting remain incomplete. Native final pose composition and translation write require visual verification.

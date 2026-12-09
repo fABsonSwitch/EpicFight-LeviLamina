@@ -581,6 +581,17 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
          auto& target=*(*match)[static_cast<std::size_t>(targetOrder[i])].mTransform;
          std::memcpy(reinterpret_cast<std::byte*>(std::addressof(target))+p.slot*3*sizeof(float),result.rotation[i].data(),3*sizeof(float));
         }
+        // Only the exact stock-compatible local rig, basic grounded sword
+        // clips and validated rest translation may receive the support
+        // correction. Never move the actor or write its collision bounds.
+        if(!calibration&&weight>0&&frame.clip.clip<epic::reference::sword.size()&&
+           actor->isOnGround()&&!actor->isInWater()&&!actor->isSwimming()&&
+           !actor->isGliding()&&p.anchorStockRoot&&std::abs(result.rootHeightOffset)>1e-4f){
+         auto& root=*(*match)[static_cast<std::size_t>(targetOrder[0])].mTransform;
+         float height=input[0].current[1]+result.rootHeightOffset;
+         if(std::isfinite(height)&&std::abs(input[0].current[1]-input[0].rest[1])<.001f)
+          std::memcpy(reinterpret_cast<std::byte*>(std::addressof(root))+sizeof(float),&height,sizeof(height));
+        }
         if(weight>0&&!writtenClips[frame.clip.clip].exchange(true,std::memory_order_relaxed)){
          if(frame.clip.clip<epic::reference::sword.size())logger().warn("EPIC_SWORD_POSE_WRITTEN clip={} automatic={} (visual verification required)",frame.clip.clip,!calibration);
          logger().warn("EPIC_WEAPON_POSE_WRITTEN name={} automatic={} (visual verification required)",swordPoses->catalog.entries()[frame.clip.clip].name,!calibration);
@@ -729,7 +740,7 @@ class Mod{
  }
 public:
  static Mod& instance(){static Mod m;return m;}
- bool load(){logger().info("EpicFight experimental sword combat r6: continuous rotation representation and pelvis-safe rigid limbs; gameplay unverified");return true;}
+ bool load(){logger().info("EpicFight experimental sword combat r7: grounded rigid-leg support and continuous rotation; gameplay unverified");return true;}
  bool enable(){
    if(tickInstalled&&swingInstalled&&attackInstalled&&poseInstalled)return true;
    if(tickInstalled||swingInstalled||attackInstalled||poseInstalled||skeletalInstalled||hostAttackInstalled||hostTickInstalled){logger().warn("Epic Fight: partial hook state; disable before retrying");return false;}
