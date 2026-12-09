@@ -661,6 +661,7 @@ class Mod{
  // clips through the actual native adapter before accepting combat assets.
  // No asset redistribution and no engine writes during this preflight.
  static bool preflightSword(SwordPoseAssets const& a){
+  if(!a.rigidArms)return false;
   constexpr auto n=epic::stockpreview::stockEdges.size();
   std::array<epic::adapter::Bone,n> input{},ordered{};
   epic::hierarchy::Parents parents{},order{};
@@ -682,13 +683,14 @@ class Mod{
   for(unsigned i=0;i<epic::reference::sword.size();++i){
    auto const& phase=epic::reference::sword[i];auto const& clip=a.catalog.entries()[i].pose;
    unsigned accepted=0;
-   for(unsigned j=0;j<=60;++j){
-    auto t=static_cast<float>(phase.duration*j/60.);
-    if(epic::rig::evaluate(a.rig,clip,t,scratch)&&(!a.rigidArms||epic::stockpreview::projectRigidArms(*a.rigidArms,a.rig,scratch))&&epic::adapter::evaluate(*p,ordered,{scratch.skin.data(),a.rig.joints.size()},result))++accepted;
+   constexpr unsigned samples=145; // 240 Hz over the .6-second sword clip
+   for(unsigned j=0;j<samples;++j){
+    auto t=static_cast<float>(phase.duration*j/(samples-1));
+    if(epic::rig::evaluate(a.rig,clip,t,scratch)&&epic::stockpreview::projectRigidArms(*a.rigidArms,a.rig,scratch)&&epic::adapter::evaluate(*p,ordered,{scratch.skin.data(),a.rig.joints.size()},result,epic::render::blendWeight(t,phase.duration)))++accepted;
    }
    bool swept=epic::sweep::collect(a.rig,clip,a.toolIndex,phase,phase.preDelay,phase.contact,1,0,identity,scratch,boxes)&&boxes.count>0;
-   logger().info("EPIC_SWORD_PREFLIGHT clip={} mappedSamples={}/61 sweep={}",i,accepted,swept);
-   all=all&&accepted==61&&swept;
+   logger().info("EPIC_SWORD_PREFLIGHT clip={} mappedSamples={}/{} sweep={}",i,accepted,samples,swept);
+   all=all&&accepted==samples&&swept;
   }
   return all;
  }
@@ -730,11 +732,11 @@ class Mod{
      bool passed=preflightSword(*candidate);
      bool disabled=std::filesystem::exists(file.parent_path()/L"disable-sword-preview.flag");
      if(disabled)profile.reset();
-     bool automatic=!disabled&&!profile.has_value();
+     bool automatic=passed&&!disabled&&!profile.has_value();
      worldProbe=std::filesystem::exists(file.parent_path()/L"world-hitbox-probe.flag");
      requestHostSword=passed&&!disabled&&std::filesystem::exists(file.parent_path()/L"experimental-host-sword.flag");
      logger().info("EPIC_COMBAT_MODE preflight={} automatic={} calibration={} disabled={} hostRequested={}",passed,automatic,profile.has_value(),disabled,requestHostSword);
-     if(!passed)logger().warn("Epic Fight: original sword preflight incomplete; host damage replacement disabled");
+     if(!passed)logger().warn("Epic Fight: original sword preflight incomplete; automatic combat poses and host damage replacement disabled");
      {std::lock_guard lock(previewMutex);candidate->calibration=std::move(profile);candidate->automatic=automatic;resetWrittenClips();swordPoses=std::move(candidate);previewClock.clear();renderMailbox.clear();renderAssets.store(swordPoses,std::memory_order_release);previewReported=false;sweepReported=false;sweepScratch.count=0;}
      logger().info("Epic Fight: original biped clips bound; experimental automatic stock-rig basic attack rendering available unless disabled");
    }catch(std::exception const& e){logger().warn("Epic Fight: local armature cache rejected: {}",e.what());}
@@ -765,7 +767,7 @@ class Mod{
  }
 public:
  static Mod& instance(){static Mod m;return m;}
- bool load(){logger().info("EpicFight experimental sword combat r9: stable combo entrance and timestamp ordering; gameplay unverified");return true;}
+ bool load(){logger().info("EpicFight experimental sword combat r10: anatomical wrist/ankle retargeting and dense startup preflight; gameplay unverified");return true;}
  bool enable(){
    if(tickInstalled&&swingInstalled&&attackInstalled&&poseInstalled)return true;
    if(tickInstalled||swingInstalled||attackInstalled||poseInstalled||skeletalInstalled||hostAttackInstalled||hostTickInstalled){logger().warn("Epic Fight: partial hook state; disable before retrying");return false;}

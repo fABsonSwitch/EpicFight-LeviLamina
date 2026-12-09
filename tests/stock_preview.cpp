@@ -81,6 +81,37 @@ int main(){
  auto opposite=stockpreview::alignDirections({0,-1,0},{0,1,0});assert(opposite);
  assert(std::abs(pose::transformPoint(*opposite,{0,-1,0}).y-1)<1e-6);
  assert(!stockpreview::alignDirections({},{1,0,0}));
+ // Anatomical wrist projection must not depend on the weapon socket.
+ // Construct the actual parent relationship (upper arm -> elbow -> tool)
+ // and equivalent legs, with equal-length upper/lower segments.
+ rig::Rig anatomy;anatomy.name="entity/biped";
+ auto addJoint=[&](std::string name,int parent,pose::Vec offset){
+  rig::Joint joint;joint.name=std::move(name);joint.parent=parent;joint.sourceId=static_cast<unsigned>(anatomy.joints.size());
+  joint.bind=*pose::matrix({offset,{},{1,1,1}});
+  auto global=joint.bind;
+  if(parent>=0)global=pose::multiply(*source::inverseAffine(anatomy.joints[static_cast<std::size_t>(parent)].inverseGlobalBind),joint.bind);
+  joint.inverseGlobalBind=*source::inverseAffine(global);
+  anatomy.joints.push_back(joint);return static_cast<int>(joint.sourceId);
+ };
+ auto root=addJoint("Root",-1,{0,0,0});
+ for(auto side:{"R","L"}){
+  auto upper=addJoint(std::string("Arm_")+side,root,{0,0,0});
+  auto elbow=addJoint(std::string("Hand_")+side,upper,{0,-.3,0});
+  addJoint(std::string("Tool_")+side,elbow,{0,-.27,.03});
+  auto thigh=addJoint(std::string("Thigh_")+side,root,{0,0,0});
+  addJoint(std::string("Leg_")+side,thigh,{0,-.375,0});
+ }
+ auto rigid=stockpreview::rigidArms(anatomy);assert(rigid);
+ rig::BoundClip empty;empty.tracks.resize(anatomy.joints.size());rig::Sample anatomical;
+ assert(rig::evaluate(anatomy,empty,0,anatomical));
+ auto other=anatomical;
+ for(std::size_t i=0;i<anatomy.joints.size();++i)if(anatomy.joints[i].name.starts_with("Tool_")){
+  other.model[i].m[3]+=.4;other.model[i].m[7]+=.2;other.skin[anatomy.joints[i].sourceId]=adapter::euler({1,0,0});
+ }
+ assert(stockpreview::projectRigidArms(*rigid,anatomy,anatomical));
+ assert(stockpreview::projectRigidArms(*rigid,anatomy,other));
+ for(auto index:rigid->arm)assert(anatomical.skin[anatomy.joints[index].sourceId].m==other.skin[anatomy.joints[index].sourceId].m);
+ for(std::size_t i=0;i<anatomy.joints.size();++i)if(anatomy.joints[i].name.starts_with("Tool_"))assert(other.skin[anatomy.joints[i].sourceId].m==adapter::euler({1,0,0}).m);
  // Cache owns its keys, validates rest changes, and never reuses stale
  // mappings when the world/mod generation or current pose changes.
  extended[right].rest[0]-=.5f;

@@ -175,7 +175,7 @@ inline bool compatibleRest(adapter::Profile const& p,std::span<const adapter::Bo
 
 // Java's source has a separate articulated forearm (Hand_R/L). The stock
 // Bedrock arm is rigid. Project its model-space direction from the shoulder
-// pivot (Arm_R/L) to the tool socket, keeping upper-arm twist as far as
+// pivot (Arm_R/L) to the anatomical wrist, keeping upper-arm twist as far as
 // possible. This is a visual adaptation only: never mutate collider poses.
 // Retain each original tool skin matrix so parent compensation preserves
 // the intended global weapon orientation rather than applying elbow twice.
@@ -203,14 +203,20 @@ inline std::optional<RigidArms> rigidArms(rig::Rig const& r){
  RigidArms out;
  for(unsigned side=0;side<4;++side){
   auto find=[&](std::string_view name){return std::find_if(r.joints.begin(),r.joints.end(),[&](auto const& j){return j.name==name;});};
-  auto a=find(side==0?"Arm_R":side==1?"Arm_L":side==2?"Thigh_R":"Thigh_L"),t=find(side==0?"Tool_R":side==1?"Tool_L":side==2?"Leg_R":"Leg_L");
+  auto a=find(side==0?"Arm_R":side==1?"Arm_L":side==2?"Thigh_R":"Thigh_L"),t=find(side==0?"Hand_R":side==1?"Hand_L":side==2?"Leg_R":"Leg_L");
   if(a==r.joints.end()||t==r.joints.end()||a->sourceId>=r.joints.size()||t->sourceId>=r.joints.size())return {};
   auto ab=source::inverseAffine(a->inverseGlobalBind),tb=source::inverseAffine(t->inverseGlobalBind);
   if(!ab||!tb)return {};
   auto proximal=pose::transformPoint(*ab,{}),distal=pose::transformPoint(*tb,{});
-  // Source biped's upper/lower leg segments are equal length; the Leg
-  // joint is at the knee. Extrapolate its bind position to the ankle.
-  if(side>=2){distal=distal+(distal-proximal);out.distalLocal[side]=pose::transformPoint(t->inverseGlobalBind,distal);}
+  // Hand_R/L are elbow pivots: source bind shoulder-to-elbow is 4.8
+  // model pixels. Tool_R/L sit forward of the wrist and must not aim the
+  // limb. Leg_R/L are knee pivots (5.995 pixels from hip). Extrapolate
+  // each equal-length lower segment along its own bind axis to the
+  // anatomical wrist/ankle. Keep the independent source weapon matrix.
+  auto segment=distal-proximal;
+  if(t->parent!=static_cast<int>(a-r.joints.begin()))return {};
+  if(!collision::finite(segment)||collision::dot(segment,segment)<.01)return {};
+  distal=distal+segment;out.distalLocal[side]=pose::transformPoint(t->inverseGlobalBind,distal);
   auto d=distal-proximal;
   if(!collision::finite(d)||collision::dot(d,d)<.01)return {};
   out.arm[side]=static_cast<std::size_t>(a-r.joints.begin());out.tool[side]=static_cast<std::size_t>(t-r.joints.begin());out.bindDirection[side]=d;
@@ -226,7 +232,7 @@ inline bool projectRigidArms(RigidArms const& map,rig::Rig const& r,rig::Sample&
   auto from=pose::transformPoint(*rot,map.bindDirection[side]);
   auto to=pose::transformPoint(sample.model[t],map.distalLocal[side])-pose::transformPoint(sample.model[a],{});
   auto correction=alignDirections(from,to);
-  // A folded arm has no stable direction; retain its original rotation.
+  // A folded limb has no stable direction; retain its original rotation.
   projected[side]=correction?pose::multiply(*correction,*rot):*rot;
  }
  for(unsigned side=0;side<4;++side)sample.skin[r.joints[map.arm[side]].sourceId]=projected[side];
