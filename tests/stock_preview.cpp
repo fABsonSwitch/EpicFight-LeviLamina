@@ -94,6 +94,9 @@ int main(){
   anatomy.joints.push_back(joint);return static_cast<int>(joint.sourceId);
  };
  auto root=addJoint("Root",-1,{0,0,0});
+ auto waistJoint=addJoint("Torso",root,{0,.05,0});
+ auto chestJoint=addJoint("Chest",waistJoint,{0,.3,0});
+ auto neckJoint=addJoint("Head",chestJoint,{0,.4,0});
  for(auto side:{"R","L"}){
   auto upper=addJoint(std::string("Arm_")+side,root,{0,0,0});
   auto elbow=addJoint(std::string("Hand_")+side,upper,{0,-.3,0});
@@ -112,6 +115,24 @@ int main(){
  assert(stockpreview::projectRigidArms(*rigid,anatomy,other));
  for(auto index:rigid->arm)assert(anatomical.skin[anatomy.joints[index].sourceId].m==other.skin[anatomy.joints[index].sourceId].m);
  for(std::size_t i=0;i<anatomy.joints.size();++i)if(anatomy.joints[i].name.starts_with("Tool_"))assert(other.skin[anatomy.joints[i].sourceId].m==adapter::euler({1,0,0}).m);
+ // Articulated spine: the target 12-pixel waist->body chain must
+ // remain connected to the bottom of its rigid torso cube.
+ auto bent=empty;
+ bent.tracks[static_cast<std::size_t>(waistJoint)]={{0,{{},{0,0,std::sin(.2),std::cos(.2)},{1,1,1}}}};
+ bent.tracks[static_cast<std::size_t>(chestJoint)]={{0,{{},{0,0,std::sin(-.1),std::cos(-.1)},{1,1,1}}}};
+ rig::Sample flex;assert(rig::evaluate(anatomy,bent,0,flex));
+ auto headBefore=flex.skin[static_cast<std::size_t>(neckJoint)];
+ auto rawModel=flex.model;
+ auto axis=pose::transformPoint(flex.model[static_cast<std::size_t>(neckJoint)],{})-pose::transformPoint(flex.model[static_cast<std::size_t>(root)],{});
+ auto length=[](pose::Vec v){return std::sqrt(collision::dot(v,v));};
+ assert(stockpreview::projectRigidArms(*rigid,anatomy,flex));
+ auto const& w=flex.skin[static_cast<std::size_t>(waistJoint)];auto const& c=flex.skin[static_cast<std::size_t>(chestJoint)];
+ assert(w.m==c.m&&flex.skin[static_cast<std::size_t>(neckJoint)].m==headBefore.m);
+ auto direction=pose::transformPoint(c,rigid->spineDirection);
+ assert(length(direction*(1/length(direction))-axis*(1/length(axis)))<1e-6);
+ auto seam=pose::transformPoint(w,{0,12,0})-pose::transformPoint(c,{0,12,0});
+ assert(length(seam)<1e-8);
+ for(std::size_t i=0;i<anatomy.joints.size();++i)assert(flex.model[i].m==rawModel[i].m);
  // Cache owns its keys, validates rest changes, and never reuses stale
  // mappings when the world/mod generation or current pose changes.
  extended[right].rest[0]-=.5f;

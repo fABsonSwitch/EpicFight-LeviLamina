@@ -767,7 +767,7 @@ class Mod{
  }
 public:
  static Mod& instance(){static Mod m;return m;}
- bool load(){logger().info("EpicFight experimental sword combat r10: anatomical wrist/ankle retargeting and dense startup preflight; gameplay unverified");return true;}
+ bool load(){logger().info("EpicFight experimental sword combat r11: connected rigid torso, anatomical limbs and dense preflight; gameplay unverified");return true;}
  bool enable(){
    if(tickInstalled&&swingInstalled&&attackInstalled&&poseInstalled)return true;
    if(tickInstalled||swingInstalled||attackInstalled||poseInstalled||skeletalInstalled||hostAttackInstalled||hostTickInstalled){logger().warn("Epic Fight: partial hook state; disable before retrying");return false;}

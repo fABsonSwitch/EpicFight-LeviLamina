@@ -197,12 +197,24 @@ inline std::optional<pose::Matrix> alignDirections(pose::Vec from,pose::Vec to){
 struct RigidArms{
  std::array<std::size_t,4> arm{},tool{};
  std::array<pose::Vec,4> bindDirection{},distalLocal{};
+ std::size_t pelvis{},waist{},chest{},neck{};
+ pose::Vec spineDirection{};
 };
 inline std::optional<RigidArms> rigidArms(rig::Rig const& r){
  if(r.name!="entity/biped")return {};
  RigidArms out;
+ auto find=[&](std::string_view name){return std::find_if(r.joints.begin(),r.joints.end(),[&](auto const& j){return j.name==name;});};
+ auto pelvis=find("Root"),waist=find("Torso"),chest=find("Chest"),neck=find("Head");
+ if(pelvis==r.joints.end()||waist==r.joints.end()||chest==r.joints.end()||neck==r.joints.end())return {};
+ auto index=[&](auto j){return static_cast<std::size_t>(j-r.joints.begin());};
+ out.pelvis=index(pelvis);out.waist=index(waist);out.chest=index(chest);out.neck=index(neck);
+ if(pelvis->parent!=-1||waist->parent!=static_cast<int>(out.pelvis)||
+    chest->parent!=static_cast<int>(out.waist)||neck->parent!=static_cast<int>(out.chest))return {};
+ auto pb=source::inverseAffine(pelvis->inverseGlobalBind),nb=source::inverseAffine(neck->inverseGlobalBind);
+ if(!pb||!nb)return {};
+ out.spineDirection=pose::transformPoint(*nb,{})-pose::transformPoint(*pb,{});
+ if(!collision::finite(out.spineDirection)||collision::dot(out.spineDirection,out.spineDirection)<.01)return {};
  for(unsigned side=0;side<4;++side){
-  auto find=[&](std::string_view name){return std::find_if(r.joints.begin(),r.joints.end(),[&](auto const& j){return j.name==name;});};
   auto a=find(side==0?"Arm_R":side==1?"Arm_L":side==2?"Thigh_R":"Thigh_L"),t=find(side==0?"Hand_R":side==1?"Hand_L":side==2?"Leg_R":"Leg_L");
   if(a==r.joints.end()||t==r.joints.end()||a->sourceId>=r.joints.size()||t->sourceId>=r.joints.size())return {};
   auto ab=source::inverseAffine(a->inverseGlobalBind),tb=source::inverseAffine(t->inverseGlobalBind);
@@ -235,7 +247,23 @@ inline bool projectRigidArms(RigidArms const& map,rig::Rig const& r,rig::Sample&
   // A folded limb has no stable direction; retain its original rotation.
   projected[side]=correction?pose::multiply(*correction,*rot):*rot;
  }
+ // Bedrock's waist rotates at the hip, while its single body cube
+ // hangs 12 pixels below the body pivot. Independent global rotations
+ // for waist and body can move the bottom of that cube off the hips.
+ // Fit a single rigid pelvis-to-neck axis, using chest rotation for
+ // twist, and apply the same model-space delta to waist and body.
+ // Leave the original head, arm sockets, weapon and collider data intact.
+ auto n=r.joints.size();
+ if(map.pelvis>=n||map.waist>=n||map.chest>=n||map.neck>=n)return false;
+ auto waistId=r.joints[map.waist].sourceId,chestId=r.joints[map.chest].sourceId;
+ if(waistId>=n||chestId>=n)return false;
+ auto spine=retarget::rotation(sample.skin[chestId],false,true);if(!spine)return false;
+ auto from=pose::transformPoint(*spine,map.spineDirection);
+ auto to=pose::transformPoint(sample.model[map.neck],{})-pose::transformPoint(sample.model[map.pelvis],{});
+ auto correction=alignDirections(from,to);if(!correction)return false;
+ auto trunk=pose::multiply(*correction,*spine);
  for(unsigned side=0;side<4;++side)sample.skin[r.joints[map.arm[side]].sourceId]=projected[side];
+ sample.skin[waistId]=trunk;sample.skin[chestId]=trunk;
  return true;
 }
 // Single-entry per-render-thread profile cache. Own names and rest data;
