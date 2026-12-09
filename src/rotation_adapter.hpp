@@ -56,7 +56,7 @@ inline bool evaluate(Profile const& p,std::span<const Bone> bones,std::span<cons
  if(!std::isfinite(weight)||weight<0||weight>1)return false;
  auto n=bones.size();if(n!=p.bones.size()||!n||n>rig::maxJoints||p.slot>2||!std::isfinite(p.radiansPerUnit)||p.radiansPerUnit<=0)return false;
  std::array<retarget::BoneMapping,rig::maxJoints> map{};
- std::array<Matrix,rig::maxJoints> stock{},rest{};
+ std::array<Matrix,rig::maxJoints> stock{},rest{},stockGlobal{},blendedGlobal{};
  auto k=3*p.slot;Result candidate;
  for(std::size_t i=0;i<n;++i){
   auto const& b=bones[i];auto const& e=p.bones[i];
@@ -68,22 +68,32 @@ inline bool evaluate(Profile const& p,std::span<const Bone> bones,std::span<cons
   };
   auto c=convert(b.current),r=convert(b.rest);if(!c||!r)return false;
   stock[i]=*c;rest[i]=e.parent<0?*r:pose::multiply(rest[static_cast<std::size_t>(e.parent)],*r);
+  stockGlobal[i]=e.parent<0?*c:pose::multiply(stockGlobal[static_cast<std::size_t>(e.parent)],*c);
   map[i]={e.parent,e.source,static_cast<std::uint16_t>(e.source>=0?epic::rightArm:0),rest[i]};
  }
  // rightArm here is an internal gate for explicitly selected profile bones,
  // not an assertion that every selected target is an arm.
  retarget::Output output;
  if(!retarget::evaluate({map.data(),n},{stock.data(),n},skin,p.basis,{Owner::stock,Owner::stock,Owner::epic,rightArm},output))return false;
- for(std::size_t i=0;i<n;++i)if(p.bones[i].source>=0){
-  if(weight==0)continue;
-  auto desired=output.local[i];
+ // Blend in model space, then solve the local rotation relative to the
+ // ACTUAL blended parent. Independent local blending of opposing rotations
+ // creates a visibly incorrect intermediate held-item orientation.
+ for(std::size_t i=0;i<n;++i){
+  auto const& e=p.bones[i];auto parent=e.parent;
+  if(e.source<0||weight==0){
+   blendedGlobal[i]=parent<0?stock[i]:pose::multiply(blendedGlobal[static_cast<std::size_t>(parent)],stock[i]);
+   continue;
+  }
+  auto desired=output.global[i];
   if(weight<1){
-   auto a=source::decompose(stock[i]),b=source::decompose(desired);
+   auto a=source::decompose(stockGlobal[i]),b=source::decompose(desired);
    if(!a||!b)return false;
    auto blended=pose::interpolate(*a,*b,weight);if(!blended)return false;
    auto m=source::sourceMatrix(*blended);if(!m)return false;desired=*m;
   }
-  auto a=angles(desired);if(!a)return false;
+  blendedGlobal[i]=desired;
+  auto local=parent<0?desired:pose::multiply(retarget::transposeRotation(blendedGlobal[static_cast<std::size_t>(parent)]),desired);
+  auto a=angles(local);if(!a)return false;
   candidate.rotation[i]={static_cast<float>(a->x/p.radiansPerUnit),static_cast<float>(a->y/p.radiansPerUnit),static_cast<float>(a->z/p.radiansPerUnit)};
   for(float v:candidate.rotation[i])if(!std::isfinite(v))return false;
   candidate.write[i]=true;

@@ -10,6 +10,7 @@ struct Frame {
  unsigned generation{};
  preview::Frame clip{};
  Time published{};
+ std::optional<Time> started;
  std::size_t count{};
  std::array<pose::Matrix,rig::maxJoints> skin{};
 };
@@ -31,6 +32,8 @@ public:
  bool publish(preview::Identity id,unsigned generation,preview::Frame clip,
               std::span<const pose::Matrix> skin,Time now){
   std::lock_guard lock(mutex_);
+  bool continuation=valid_&&frame_.id==id&&frame_.generation==generation&&frame_.clip.clip==clip.clip&&clip.seconds>=frame_.clip.seconds&&now>=frame_.published;
+  auto started=continuation?frame_.started:std::optional<Time>{now-std::chrono::duration_cast<Time::duration>(std::chrono::duration<double>(std::isfinite(clip.seconds)?std::clamp(static_cast<double>(clip.seconds),0.,60.):0.))};
   valid_=false;
   auto length=duration(clip);
   if(!id.actor||!generation||!length||
@@ -38,14 +41,14 @@ public:
      clip.seconds>*length+1e-6||
      skin.empty()||skin.size()>rig::maxJoints)return false;
   for(auto const& m:skin)if(!source::affine(m))return false;
-  frame_.id=id;frame_.generation=generation;frame_.clip=clip;frame_.published=now;frame_.count=skin.size();
+  frame_.id=id;frame_.generation=generation;frame_.clip=clip;frame_.published=now;frame_.started=started;frame_.count=skin.size();
   std::copy(skin.begin(),skin.end(),frame_.skin.begin());valid_=true;return true;
  }
  bool read(preview::Identity id,unsigned generation,Time now,Frame& out)const{
   std::unique_lock lock(mutex_,std::try_to_lock);
   if(!lock.owns_lock()||!valid_||frame_.id!=id||frame_.generation!=generation||
      now<frame_.published||now-frame_.published>std::chrono::milliseconds(100))return false;
-  out.id=frame_.id;out.generation=frame_.generation;out.clip=frame_.clip;out.published=frame_.published;out.count=frame_.count;
+  out.id=frame_.id;out.generation=frame_.generation;out.clip=frame_.clip;out.published=frame_.published;out.started=frame_.started;out.count=frame_.count;
   std::copy_n(frame_.skin.begin(),frame_.count,out.skin.begin());return true;
  }
 };
@@ -57,8 +60,13 @@ inline std::optional<float> renderTime(Frame const& f,Time now){
  if(!length||!std::isfinite(f.clip.seconds)||f.clip.seconds<0||
     f.clip.seconds>*length+1e-6||
     now<f.published||now-f.published>std::chrono::milliseconds(100))return {};
- double partial=std::clamp(std::chrono::duration<double>(now-f.published).count(),0.,.05);
- return static_cast<float>(std::min(*length,static_cast<double>(f.clip.seconds)+partial));
+ // Anchor to the accepted swing, not each tick publication. The first
+ // tick repeats sample zero; resetting interpolation there causes a visible
+ // rewind. Nondecreasing tick times bound the visual clock to one tick ahead.
+ auto base=static_cast<double>(f.clip.seconds);
+ double elapsed=f.started?std::chrono::duration<double>(now-*f.started).count():
+                         base+std::chrono::duration<double>(now-f.published).count();
+ return static_cast<float>(std::min(*length,std::clamp(elapsed,base,base+.05)));
 }
 // Smooth visual transitions only; leave original attack/contact times
 // and authoritative collider samples unchanged. The first frame is stock,

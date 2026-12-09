@@ -206,7 +206,7 @@ LL_TYPE_INSTANCE_HOOK(PlayerTick,ll::memory::HookPriority::Normal,LocalPlayer,&L
      if(!previewReported){previewReported=true;logger().info("Epic Fight: native swing-driven source pose evaluated; vanilla damage unchanged");}
      // Sample the blade in SOURCE model space only. Never query entities or
      // apply damage using these coordinates until world basis is verified.
-     if(frame->seconds>0&&frame->clip<epic::reference::sword.size()){
+     if(worldProbe&&frame->seconds>0&&frame->clip<epic::reference::sword.size()){
        auto const& phase=epic::reference::sword[frame->clip];
        auto end=static_cast<double>(frame->seconds);
        auto identity=[](float)->std::optional<epic::pose::Matrix>{return epic::pose::Matrix{};};
@@ -705,7 +705,7 @@ class Mod{
  }
 public:
  static Mod& instance(){static Mod m;return m;}
- bool load(){logger().info("EpicFight experimental sword combat: source-axis repair and original-clip preflight; gameplay unverified");return true;}
+ bool load(){logger().info("EpicFight experimental sword combat r3: monotonic playback and hierarchical pose blending; gameplay unverified");return true;}
  bool enable(){
    if(tickInstalled&&swingInstalled&&attackInstalled&&poseInstalled)return true;
    if(tickInstalled||swingInstalled||attackInstalled||poseInstalled||skeletalInstalled||hostAttackInstalled||hostTickInstalled){logger().warn("Epic Fight: partial hook state; disable before retrying");return false;}

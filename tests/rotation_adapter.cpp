@@ -14,6 +14,20 @@ int main(){
  assert(adapter::evaluate(p,bones,skin,out,1)&&out.write[1]);
  assert(!adapter::evaluate(p,bones,skin,out,1.1));
  bones[1].name="wrong";assert(!adapter::evaluate(p,bones,skin,out));assert(out.write[1]);
+ // A source arm and item with different global axes: the blended held
+ // item global rotation must equal the independently interpolated source
+ // orientation, regardless of its parent's changing local rotation.
+ rig::Rig two;rig::Joint arm;arm.name="Arm";arm.sourceId=0;two.joints.push_back(arm);
+ rig::Joint tool;tool.name="Tool";tool.sourceId=1;two.joints.push_back(tool);
+ std::istringstream chain("EFRP1 1 degrees 1 0 0 0 1 0 0 0 1 2 arm -1 Arm item 0 Tool");
+ auto profile=adapter::load(chain,two);
+ std::array<adapter::Bone,2> input{{{"arm",-1,{},{}},{"item",0,{},{}}}};
+ auto target=adapter::euler({0,std::numbers::pi/2,0});
+ std::array<pose::Matrix,2> sourcePose{adapter::euler({std::numbers::pi/2,0,0}),target};
+ assert(adapter::evaluate(profile,input,sourcePose,out,.5));
+ auto rot=[&](unsigned i){auto v=out.rotation[i];return adapter::euler({v[0]*profile.radiansPerUnit,v[1]*profile.radiansPerUnit,v[2]*profile.radiansPerUnit});};
+ auto actual=pose::multiply(rot(0),rot(1));auto expected=adapter::euler({0,std::numbers::pi/4,0});
+ for(unsigned i=0;i<16;++i)assert(std::abs(actual.m[i]-expected.m[i])<1e-6);
  for(double y:{-std::numbers::pi/2,0.,std::numbers::pi/2}){
   auto a=adapter::angles(adapter::euler({.3,y,.5}));assert(a);
  }

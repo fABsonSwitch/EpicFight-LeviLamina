@@ -31,7 +31,7 @@ int main(){
  rig::BoundClip clip;clip.tracks.resize(1);
  clip.tracks[0]={{0,{}},{.1,{{1,0,0},{},{1,1,1}}}};
  rig::Sample scratch;
- frame.clip={0,0};frame.published=now;frame.count=1;
+ frame.clip={0,0};frame.published=now;frame.started.reset();frame.count=1;
  auto half=now+std::chrono::milliseconds(25);
  assert(render::sampleFrame(frame,half,rig,clip,scratch));
  assert(std::abs(scratch.skin[0].m[3]-.25)<1e-6);
@@ -44,4 +44,16 @@ int main(){
  mail.clear();assert(!mail.read(id,1,now,frame));
  assert(mail.publish(id,1,{0,0},skin,now));
  assert(!mail.publish(id,1,{3,0},skin,now));assert(!mail.read(id,1,now,frame));
+ // Reproduce a swing followed by a first tick publishing zero again.
+ assert(mail.publish(id,1,{0,0},skin,now));
+ auto t20=now+std::chrono::milliseconds(20),t25=now+std::chrono::milliseconds(25);
+ assert(mail.read(id,1,t20,frame));auto prior=*render::renderTime(frame,t20);
+ assert(mail.publish(id,1,{0,0},skin,t25));
+ assert(mail.read(id,1,t25,frame));assert(*render::renderTime(frame,t25)>=prior);
+ assert(std::abs(*render::renderTime(frame,t25)-.025f)<1e-6);
+ auto t60=now+std::chrono::milliseconds(60);
+ assert(mail.publish(id,1,{0,.05f},skin,t60));
+ assert(mail.read(id,1,t60,frame));assert(std::abs(*render::renderTime(frame,t60)-.06f)<1e-6);
+ mail.clear();assert(mail.publish(id,1,{0,0},skin,t60));
+ assert(mail.read(id,1,t60,frame));assert(*render::renderTime(frame,t60)==0);
 }
