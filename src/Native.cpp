@@ -265,11 +265,12 @@ LL_TYPE_INSTANCE_HOOK(PlayerSwing,ll::memory::HookPriority::Normal,LocalPlayer,&
     bool started=previewClock.swing(id,sequence,swordPoses->catalog,special);
     // A vanilla swing rejected by the source recovery gate must not
     // interrupt an ongoing preview pose; clearing eligibility still cancels.
-    if(started||!previewClock.active()){renderMailbox.clear();worldLedger.reset();previousWorldPose.reset();previousWorldIdentity={};}
+    if(started||!previewClock.active()){if(!started)renderMailbox.clear();worldLedger.reset();previousWorldPose.reset();previousWorldIdentity={};}
     if(started){
      auto f=previewClock.initial(swordPoses->catalog);
      if(f&&epic::rig::evaluate(swordPoses->rig,swordPoses->catalog.entries()[f->clip].pose,0.f,previewScratch))
-      renderMailbox.publish(id,generation.load(),*f,{previewScratch.skin.data(),swordPoses->rig.joints.size()},std::chrono::steady_clock::now());
+      renderMailbox.publish(id,generation.load(),*f,{previewScratch.skin.data(),swordPoses->rig.joints.size()},std::chrono::steady_clock::now(),true);
+     else renderMailbox.clear();
     }
    }
  }catch(...){}
@@ -558,7 +559,21 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
        double weight=time&&duration?epic::render::blendWeight(*time,*duration):0.;
        if(sampled&&!calibration&&swordPoses->rigidArms)
         sampled=epic::stockpreview::projectRigidArms(*swordPoses->rigidArms,swordPoses->rig,visualScratch);
-       bool evaluated=sampled&&epic::adapter::evaluate(p,{input.data(),match->size()},{visualScratch.skin.data(),frame.count},result,weight);
+       // During a chained attack's entrance, blend from the preceding
+       // combat pose, not a sudden return to the stock idle/swing pose.
+       static thread_local epic::adapter::Result outgoingPose;
+       static thread_local epic::rig::Sample outgoingScratch;
+       bool transitioning=false;
+       if(sampled&&time&&duration&&frame.outgoing&&*time<std::min(.075,*duration*.25)){
+        auto const& old=frame.outgoing->clip;
+        auto oldDuration=epic::render::duration(old);
+        double oldWeight=oldDuration?epic::render::blendWeight(old.seconds,*oldDuration):0.;
+        if(oldWeight>0&&old.clip<swordPoses->catalog.entries().size()&&
+           epic::rig::evaluate(swordPoses->rig,swordPoses->catalog.entries()[old.clip].pose,old.seconds,outgoingScratch)&&
+           (calibration||!swordPoses->rigidArms||epic::stockpreview::projectRigidArms(*swordPoses->rigidArms,swordPoses->rig,outgoingScratch)))
+         transitioning=epic::adapter::evaluate(p,{input.data(),match->size()},{outgoingScratch.skin.data(),frame.count},outgoingPose,oldWeight);
+       }
+       bool evaluated=sampled&&epic::adapter::evaluate(p,{input.data(),match->size()},{visualScratch.skin.data(),frame.count},result,weight,transitioning?&outgoingPose:nullptr);
        if(!matchedRest)trace(Trace::renderMap,"target rest validation failed");
        else if(!sampled)trace(Trace::renderSample,"source frame stale or sample failed");
        else if(!evaluated)trace(Trace::renderAdapter,"source rotation adapter rejected pose");
@@ -567,11 +582,12 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
         for(auto const& [key,bones]:dest)if(&bones==match){hierarchy=static_cast<int>(key);break;}
         auto n=match->size();
         bool same=continuity.ready&&continuity.id==id&&continuity.generation==frame.generation&&
-         continuity.clip==frame.clip.clip&&continuity.started==frame.started&&continuity.count==n&&
+         ((continuity.clip==frame.clip.clip&&continuity.started==frame.started)||
+          (transitioning&&frame.outgoing&&continuity.clip==frame.outgoing->clip.clip&&continuity.started==frame.outgoing->started))&&continuity.count==n&&
          continuity.hierarchy==hierarchy;
         if(same)for(std::size_t i=0;i<n;++i)if(continuity.names[i]!=input[i].name||continuity.order[i]!=targetOrder[i]){same=false;break;}
-        if(same&&weight>0)epic::adapter::maintainContinuity(result,continuity.pose,n,p.radiansPerUnit);
-        if(weight>0){
+        if(same&&(weight>0||transitioning))epic::adapter::maintainContinuity(result,continuity.pose,n,p.radiansPerUnit);
+        if(weight>0||transitioning){
          if(!same)for(std::size_t i=0;i<n;++i){continuity.names[i]=input[i].name;continuity.order[i]=targetOrder[i];}
          continuity.id=id;continuity.generation=frame.generation;continuity.clip=frame.clip.clip;
          continuity.started=frame.started;continuity.count=n;continuity.hierarchy=hierarchy;
@@ -584,7 +600,7 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
         // Only the exact stock-compatible local rig, basic grounded sword
         // clips and validated rest translation may receive the support
         // correction. Never move the actor or write its collision bounds.
-        if(!calibration&&weight>0&&frame.clip.clip<epic::reference::sword.size()&&
+        if(!calibration&&(weight>0||transitioning)&&frame.clip.clip<epic::reference::sword.size()&&
            actor->isOnGround()&&!actor->isInWater()&&!actor->isSwimming()&&
            !actor->isGliding()&&p.anchorStockRoot&&std::abs(result.rootHeightOffset)>1e-4f){
          auto& root=*(*match)[static_cast<std::size_t>(targetOrder[0])].mTransform;
@@ -740,7 +756,7 @@ class Mod{
  }
 public:
  static Mod& instance(){static Mod m;return m;}
- bool load(){logger().info("EpicFight experimental sword combat r7: grounded rigid-leg support and continuous rotation; gameplay unverified");return true;}
+ bool load(){logger().info("EpicFight experimental sword combat r8: direct combo crossfades and grounded rigid-limb support; gameplay unverified");return true;}
  bool enable(){
    if(tickInstalled&&swingInstalled&&attackInstalled&&poseInstalled)return true;
    if(tickInstalled||swingInstalled||attackInstalled||poseInstalled||skeletalInstalled||hostAttackInstalled||hostTickInstalled){logger().warn("Epic Fight: partial hook state; disable before retrying");return false;}

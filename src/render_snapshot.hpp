@@ -12,6 +12,8 @@ struct Frame {
  preview::Frame clip{};
  Time published{};
  std::optional<Time> started;
+ struct Outgoing{preview::Frame clip;std::optional<Time> started;};
+ std::optional<Outgoing> outgoing;
  std::size_t count{};
  std::array<pose::Matrix,rig::maxJoints> skin{};
 };
@@ -28,14 +30,15 @@ inline std::optional<double> duration(preview::Frame const& f){
 // immutable snapshot. A renderer never waits for the combat/tick lock and
 // never substitutes vanilla solely because a publication is in progress.
 // Atomic shared_ptr may use a short internal lock on some standard libraries.
+inline std::optional<float> renderTime(Frame const& f,Time now);
 class Mailbox{
  std::atomic<std::shared_ptr<Frame const>> frame_{};
 public:
  void clear(){frame_.store({},std::memory_order_release);}
  bool publish(preview::Identity id,unsigned generation,preview::Frame clip,
-              std::span<const pose::Matrix> skin,Time now){
+              std::span<const pose::Matrix> skin,Time now,bool begin=false){
   auto previous=frame_.load(std::memory_order_acquire);
-  bool continuation=previous&&previous->id==id&&previous->generation==generation&&previous->clip.clip==clip.clip&&clip.seconds>=previous->clip.seconds&&now>=previous->published;
+  bool continuation=!begin&&previous&&previous->id==id&&previous->generation==generation&&previous->clip.clip==clip.clip&&clip.seconds>=previous->clip.seconds&&now>=previous->published;
   auto length=duration(clip);
   if(!id.actor||!generation||!length||
      !std::isfinite(clip.seconds)||clip.seconds<0||clip.seconds>*length+1e-6||
@@ -44,6 +47,16 @@ public:
   auto next=std::make_shared<Frame>();
   next->id=id;next->generation=generation;next->clip=clip;next->published=now;next->count=skin.size();
   next->started=continuation?previous->started:std::optional<Time>{now-std::chrono::duration_cast<Time::duration>(std::chrono::duration<double>(clip.seconds))};
+  if(continuation)next->outgoing=previous->outgoing;
+  else if(begin&&previous&&previous->id==id&&previous->generation==generation){
+   // Freeze the last outgoing source time at the accepted new attack.
+   // No stale clip or unrelated actor is ever carried into a transition.
+   if(auto t=renderTime(*previous,now)){
+    auto old=previous->clip;old.seconds=*t;
+    auto length=duration(old);
+    if(length&&*t<*length)next->outgoing=Frame::Outgoing{old,previous->started};
+   }
+  }
   std::copy(skin.begin(),skin.end(),next->skin.begin());
   frame_.store(std::move(next),std::memory_order_release);return true;
  }

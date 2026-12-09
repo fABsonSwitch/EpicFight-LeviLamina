@@ -28,6 +28,20 @@ int main(){
  auto rot=[&](unsigned i){auto v=out.rotation[i];return adapter::euler({v[0]*profile.radiansPerUnit,v[1]*profile.radiansPerUnit,v[2]*profile.radiansPerUnit});};
  auto actual=pose::multiply(rot(0),rot(1));auto expected=adapter::euler({0,std::numbers::pi/4,0});
  for(unsigned i=0;i<16;++i)assert(std::abs(actual.m[i]-expected.m[i])<1e-6);
+ // Incoming combo pose starts exactly at the prior rendered pose,
+ // including its tool's compensated global orientation.
+ adapter::Result prior=out,chainPose;
+ assert(adapter::evaluate(profile,input,sourcePose,chainPose,0,&prior));
+ for(unsigned i=0;i<2;++i){
+  assert(chainPose.write[i]);
+  auto a=chainPose.rotation[i],b=prior.rotation[i];
+  auto ma=adapter::euler({a[0]*profile.radiansPerUnit,a[1]*profile.radiansPerUnit,a[2]*profile.radiansPerUnit});
+  auto mb=adapter::euler({b[0]*profile.radiansPerUnit,b[1]*profile.radiansPerUnit,b[2]*profile.radiansPerUnit});
+  for(unsigned j=0;j<16;++j)assert(std::abs(ma.m[j]-mb.m[j])<1e-6);
+ }
+ assert(adapter::evaluate(profile,input,sourcePose,chainPose,1,&prior));
+ assert(adapter::evaluate(profile,input,sourcePose,out,1));
+ for(unsigned i=0;i<2;++i)for(unsigned j=0;j<3;++j)assert(std::abs(chainPose.rotation[i][j]-out.rotation[i][j])<1e-4);
  // Stock root yaw remains untouched and is not subtracted from the
  // intended combat pose.
  std::istringstream anchorProfile("EFRP1 1 degrees 1 0 0 0 1 0 0 0 1 2 root -1 - waist 0 Arm");

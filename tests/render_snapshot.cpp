@@ -65,4 +65,15 @@ int main(){
  assert(!mail.stillActive(observed));
  assert(mail.read(id,1,t60+std::chrono::milliseconds(60),frame));
  assert(mail.stillActive(frame));
+ // Starting the next attack during recovery preserves the outgoing
+ // source pose, but explicitly resets the new attack's time anchor.
+ auto t100=t60+std::chrono::milliseconds(40);
+ assert(mail.publish(id,1,{1,0},skin,t100,true));
+ assert(mail.read(id,1,t100,frame)&&frame.outgoing);
+ assert(frame.outgoing->clip.clip==0&&std::abs(frame.outgoing->clip.seconds-.04f)<1e-6);
+ assert(*render::renderTime(frame,t100)==0);
+ assert(mail.publish(id,1,{1,.05f},skin,t100+std::chrono::milliseconds(50)));
+ assert(mail.read(id,1,t100+std::chrono::milliseconds(50),frame)&&frame.outgoing&&frame.outgoing->clip.clip==0);
+ assert(mail.publish({8,0},1,{0,0},skin,t100+std::chrono::milliseconds(55),true));
+ assert(mail.read({8,0},1,t100+std::chrono::milliseconds(55),frame)&&!frame.outgoing);
 }

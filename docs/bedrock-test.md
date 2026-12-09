@@ -55,3 +55,6 @@ An accepted swing now publishes the original clip's initial pose before the next
 
 ### R7: grounded visual support
 The stock geometry root pivot is at ground level, not at the neck (the measured raw root translation includes the engine's -24 pixel offset). Source Java pelvis/leg articulation differs from the stock rigid cubes. The adapter computes the lowest rendered leg-cube corner relative to the native pose and applies at most 3 pixels of visual root Y correction for grounded basic sword attacks on validated automatic profiles. No horizontal source lunge is transferred, no physics or hitbox is moved. Original pelvis movement and exact foot planting remain incomplete. Native final pose composition and translation write require visual verification.
+
+### R8: direct combo crossfade
+A new accepted attack may interrupt an earlier clip at its recovery boundary. The immutable mailbox retains the preceding source clip/time for the entrance transition only. Its retargeted model-space pose is the blend origin; the next clip still uses its original gameplay clock and collision times. The transition is actor-, generation- and clip-instance-specific and carries no engine pointers. This removes a deliberate return to vanilla between overlapping clips. In-game final-controller composition remains unverified.

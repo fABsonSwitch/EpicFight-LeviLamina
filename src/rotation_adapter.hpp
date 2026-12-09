@@ -116,11 +116,11 @@ inline void maintainContinuity(Result& next,Result const& previous,std::size_t n
 }
 // Transactional rotation-only output; do not alter other slots or unmapped
 // bones. Profiles are opt-in and must match the entire target hierarchy.
-inline bool evaluate(Profile const& p,std::span<const Bone> bones,std::span<const Matrix> skin,Result& result,double weight=1.){
+inline bool evaluate(Profile const& p,std::span<const Bone> bones,std::span<const Matrix> skin,Result& result,double weight=1.,Result const* from=nullptr){
  if(!std::isfinite(weight)||weight<0||weight>1)return false;
  auto n=bones.size();if(n!=p.bones.size()||!n||n>rig::maxJoints||p.slot>2||!std::isfinite(p.radiansPerUnit)||p.radiansPerUnit<=0)return false;
  std::array<retarget::BoneMapping,rig::maxJoints> map{};
- std::array<Matrix,rig::maxJoints> stock{},rest{},stockGlobal{},blendedGlobal{};
+ std::array<Matrix,rig::maxJoints> stock{},rest{},stockGlobal{},blendedGlobal{},transitionGlobal{};
  auto k=3*p.slot;Result candidate;
  for(std::size_t i=0;i<n;++i){
   auto const& b=bones[i];auto const& e=p.bones[i];
@@ -133,6 +133,14 @@ inline bool evaluate(Profile const& p,std::span<const Bone> bones,std::span<cons
   auto c=convert(b.current),r=convert(b.rest);if(!c||!r)return false;
   stock[i]=*c;rest[i]=e.parent<0?*r:pose::multiply(rest[static_cast<std::size_t>(e.parent)],*r);
   stockGlobal[i]=e.parent<0?*c:pose::multiply(stockGlobal[static_cast<std::size_t>(e.parent)],*c);
+  auto start=*c;
+  if(from&&e.source>=0&&from->write[i]){
+   auto const& a=from->rotation[i];
+   Vec v{a[0]*p.radiansPerUnit,a[1]*p.radiansPerUnit,a[2]*p.radiansPerUnit};
+   if(!collision::finite(v))return false;
+   start=euler(v);
+  }
+  transitionGlobal[i]=e.parent<0?start:pose::multiply(transitionGlobal[static_cast<std::size_t>(e.parent)],start);
   map[i]={e.parent,e.source,static_cast<std::uint16_t>(e.source>=0?epic::rightArm:0),rest[i]};
  }
  // rightArm here is an internal gate for explicitly selected profile bones,
@@ -146,13 +154,13 @@ inline bool evaluate(Profile const& p,std::span<const Bone> bones,std::span<cons
  // creates a visibly incorrect intermediate held-item orientation.
  for(std::size_t i=0;i<n;++i){
   auto const& e=p.bones[i];auto parent=e.parent;
-  if(e.source<0||weight==0){
+  if(e.source<0||(weight==0&&!from)){
    blendedGlobal[i]=parent<0?stock[i]:pose::multiply(blendedGlobal[static_cast<std::size_t>(parent)],stock[i]);
    continue;
   }
   auto desired=output.global[i];
   if(weight<1){
-   auto a=source::decompose(stockGlobal[i]),b=source::decompose(desired);
+   auto a=source::decompose(transitionGlobal[i]),b=source::decompose(desired);
    if(!a||!b)return false;
    auto blended=pose::interpolate(*a,*b,weight);if(!blended)return false;
    auto m=source::sourceMatrix(*blended);if(!m)return false;desired=*m;
@@ -164,7 +172,7 @@ inline bool evaluate(Profile const& p,std::span<const Bone> bones,std::span<cons
   for(float v:candidate.rotation[i])if(!std::isfinite(v))return false;
   candidate.write[i]=true;
  }
- if(weight>0)candidate.rootHeightOffset=groundedHeight(p,bones,{stockGlobal.data(),n},{blendedGlobal.data(),n});
+ if(weight>0||from)candidate.rootHeightOffset=groundedHeight(p,bones,{stockGlobal.data(),n},{blendedGlobal.data(),n});
  result=candidate;return true;
 }
 }
