@@ -72,19 +72,21 @@ struct SwordPoseAssets{
  epic::weaponpreview::Catalog catalog;
  std::size_t toolIndex{};
  std::optional<epic::stockpreview::RigidArms> rigidArms;
+ std::optional<epic::adapter::Profile> calibration;
+ bool automatic{};
 };
 // Protect immutable asset lifetime and the single local preview clock across
 // tick, swing and loader callbacks. No actor pointers survive callbacks.
 static std::mutex previewMutex;
-static std::unique_ptr<SwordPoseAssets> swordPoses;
+static std::shared_ptr<SwordPoseAssets const> swordPoses;
+static std::atomic<std::shared_ptr<SwordPoseAssets const>> renderAssets;
 static epic::weaponpreview::Clock previewClock;
 static std::string previewMain,previewOff;
 static epic::rig::Sample previewScratch;
 static epic::rig::Sample collisionPoseScratch;
 static epic::render::Mailbox renderMailbox;
-static std::optional<epic::adapter::Profile> calibration;
-static std::array<bool,epic::cache::maxClips> writtenClips{};
-static bool autoPreview=false;
+static std::array<std::atomic<bool>,epic::cache::maxClips> writtenClips{};
+static void resetWrittenClips(){for(auto& value:writtenClips)value.store(false,std::memory_order_relaxed);}
 static bool previewReported=false,sweepReported=false;
 static epic::sweep::Samples sweepScratch;
 static bool worldProbe=false;
@@ -489,9 +491,10 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
    // Combat-only rendering: verified stock-core rig, or explicit local profile.
    // Resolve -2 using registered topology; no partial mutation.
    {
-    std::unique_lock lock(previewMutex,std::try_to_lock);
-    if(lock.owns_lock()&&enabled.load()&&frame.generation==generation.load()&&(calibration||autoPreview)&&
-       swordPoses&&renderMailbox.read(id,frame.generation,std::chrono::steady_clock::now(),frame)){
+    auto swordPoses=renderAssets.load(std::memory_order_acquire);
+    if(swordPoses&&enabled.load()&&frame.generation==generation.load()&&(swordPoses->calibration||swordPoses->automatic)&&
+       renderMailbox.read(id,frame.generation,std::chrono::steady_clock::now(),frame)){
+      auto const& calibration=swordPoses->calibration;
       std::vector<::BoneOrientation>* match=nullptr;
       epic::hierarchy::Parents targetOrder{};
       std::optional<epic::adapter::Profile> automatic;
@@ -551,13 +554,12 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
        if(!matchedRest)trace(Trace::renderMap,"target rest validation failed");
        else if(!sampled)trace(Trace::renderSample,"source frame stale or sample failed");
        else if(!evaluated)trace(Trace::renderAdapter,"source rotation adapter rejected pose");
-       if(evaluated){
+       if(evaluated&&enabled.load()&&frame.generation==generation.load()&&renderMailbox.stillActive(frame)){
         for(std::size_t i=0;i<match->size();++i)if(result.write[i]){
          auto& target=*(*match)[static_cast<std::size_t>(targetOrder[i])].mTransform;
          std::memcpy(reinterpret_cast<std::byte*>(std::addressof(target))+p.slot*3*sizeof(float),result.rotation[i].data(),3*sizeof(float));
         }
-        if(weight>0&&!writtenClips[frame.clip.clip]){
-         writtenClips[frame.clip.clip]=true;
+        if(weight>0&&!writtenClips[frame.clip.clip].exchange(true,std::memory_order_relaxed)){
          if(frame.clip.clip<epic::reference::sword.size())logger().warn("EPIC_SWORD_POSE_WRITTEN clip={} automatic={} (visual verification required)",frame.clip.clip,!calibration);
          logger().warn("EPIC_WEAPON_POSE_WRITTEN name={} automatic={} (visual verification required)",swordPoses->catalog.entries()[frame.clip.clip].name,!calibration);
         }
@@ -641,7 +643,7 @@ class Mod{
      auto biped=std::find_if(rigs.begin(),rigs.end(),[](auto const& rig){return rig.name=="entity/biped";});
      if(biped==rigs.end())throw std::runtime_error("source biped missing");
      auto tool=epic::sweep::toolIndex(*biped);if(!tool)throw std::runtime_error("source weapon socket missing");
-     auto candidate=std::make_unique<SwordPoseAssets>();candidate->rig=std::move(*biped);candidate->toolIndex=*tool;candidate->rigidArms=epic::stockpreview::rigidArms(candidate->rig);
+     auto candidate=std::make_shared<SwordPoseAssets>();candidate->rig=std::move(*biped);candidate->toolIndex=*tool;candidate->rigidArms=epic::stockpreview::rigidArms(candidate->rig);
      for(auto const& joint:candidate->rig.joints)
        logger().info("Epic Fight: source joint {} id={} parent={}",joint.name,joint.sourceId,joint.parent);
      constexpr std::array<std::string_view,3> names{"biped/combat/sword_auto1","biped/combat/sword_auto2","biped/combat/sword_auto3"};
@@ -675,11 +677,11 @@ class Mod{
      requestHostSword=passed&&!disabled&&std::filesystem::exists(file.parent_path()/L"experimental-host-sword.flag");
      logger().info("EPIC_COMBAT_MODE preflight={} automatic={} calibration={} disabled={} hostRequested={}",passed,automatic,profile.has_value(),disabled,requestHostSword);
      if(!passed)logger().warn("Epic Fight: original sword preflight incomplete; host damage replacement disabled");
-     {std::lock_guard lock(previewMutex);calibration=std::move(profile);autoPreview=automatic;writtenClips.fill(false);swordPoses=std::move(candidate);previewClock.clear();renderMailbox.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}
+     {std::lock_guard lock(previewMutex);candidate->calibration=std::move(profile);candidate->automatic=automatic;resetWrittenClips();swordPoses=std::move(candidate);previewClock.clear();renderMailbox.clear();renderAssets.store(swordPoses,std::memory_order_release);previewReported=false;sweepReported=false;sweepScratch.count=0;}
      logger().info("Epic Fight: original biped clips bound; experimental automatic stock-rig basic attack rendering available unless disabled");
    }catch(std::exception const& e){logger().warn("Epic Fight: local armature cache rejected: {}",e.what());}
  }
- void clearAssets(){{std::lock_guard lock(previewMutex);worldProbe=false;hostSwordEnabled=false;requestHostSword=false;hostSlots={};worldLedger.reset();previousWorldPose.reset();previousWorldIdentity={};swordPoses.reset();calibration.reset();autoPreview=false;writtenClips.fill(false);previewClock.clear();renderMailbox.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}assets.reset();}
+ void clearAssets(){{std::lock_guard lock(previewMutex);worldProbe=false;hostSwordEnabled=false;requestHostSword=false;hostSlots={};worldLedger.reset();previousWorldPose.reset();previousWorldIdentity={};renderAssets.store({},std::memory_order_release);swordPoses.reset();resetWrittenClips();previewClock.clear();renderMailbox.clear();previewReported=false;sweepReported=false;sweepScratch.count=0;}assets.reset();}
  static inline int moduleAnchor=0;
  void loadAssets(){
    // Resolve alongside this DLL, never from the process working directory.
@@ -705,7 +707,7 @@ class Mod{
  }
 public:
  static Mod& instance(){static Mod m;return m;}
- bool load(){logger().info("EpicFight experimental sword combat r3: monotonic playback and hierarchical pose blending; gameplay unverified");return true;}
+ bool load(){logger().info("EpicFight experimental sword combat r4: immutable render snapshots, monotonic clock and hierarchical blending; gameplay unverified");return true;}
  bool enable(){
    if(tickInstalled&&swingInstalled&&attackInstalled&&poseInstalled)return true;
    if(tickInstalled||swingInstalled||attackInstalled||poseInstalled||skeletalInstalled||hostAttackInstalled||hostTickInstalled){logger().warn("Epic Fight: partial hook state; disable before retrying");return false;}

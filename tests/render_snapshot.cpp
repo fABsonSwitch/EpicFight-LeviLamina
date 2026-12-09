@@ -56,4 +56,13 @@ int main(){
  assert(mail.read(id,1,t60,frame));assert(std::abs(*render::renderTime(frame,t60)-.06f)<1e-6);
  mail.clear();assert(mail.publish(id,1,{0,0},skin,t60));
  assert(mail.read(id,1,t60,frame));assert(*render::renderTime(frame,t60)==0);
+ assert(mail.stillActive(frame));
+ auto observed=frame;
+ assert(mail.publish(id,1,{0,.05f},skin,t60+std::chrono::milliseconds(50)));
+ assert(mail.stillActive(observed));
+ mail.clear();assert(!mail.stillActive(observed));
+ assert(mail.publish(id,1,{0,0},skin,t60+std::chrono::milliseconds(60)));
+ assert(!mail.stillActive(observed));
+ assert(mail.read(id,1,t60+std::chrono::milliseconds(60),frame));
+ assert(mail.stillActive(frame));
 }

@@ -2,7 +2,8 @@
 #include "preview.hpp"
 #include "retarget.hpp"
 #include <chrono>
-#include <mutex>
+#include <atomic>
+#include <memory>
 namespace epic::render {
 using Time=std::chrono::steady_clock::time_point;
 struct Frame {
@@ -23,33 +24,39 @@ inline std::optional<double> duration(preview::Frame const& f){
  if(f.clip>=reference::sword.size())return {};
  return reference::sword[f.clip].duration;
 }
+// Single serialized producer (the game-side preview mutex) publishes an
+// immutable snapshot. A renderer never waits for the combat/tick lock and
+// never substitutes vanilla solely because a publication is in progress.
+// Atomic shared_ptr may use a short internal lock on some standard libraries.
 class Mailbox{
- mutable std::mutex mutex_;
- Frame frame_;
- bool valid_{};
+ std::atomic<std::shared_ptr<Frame const>> frame_{};
 public:
- void clear(){std::lock_guard lock(mutex_);valid_=false;}
+ void clear(){frame_.store({},std::memory_order_release);}
  bool publish(preview::Identity id,unsigned generation,preview::Frame clip,
               std::span<const pose::Matrix> skin,Time now){
-  std::lock_guard lock(mutex_);
-  bool continuation=valid_&&frame_.id==id&&frame_.generation==generation&&frame_.clip.clip==clip.clip&&clip.seconds>=frame_.clip.seconds&&now>=frame_.published;
-  auto started=continuation?frame_.started:std::optional<Time>{now-std::chrono::duration_cast<Time::duration>(std::chrono::duration<double>(std::isfinite(clip.seconds)?std::clamp(static_cast<double>(clip.seconds),0.,60.):0.))};
-  valid_=false;
+  auto previous=frame_.load(std::memory_order_acquire);
+  bool continuation=previous&&previous->id==id&&previous->generation==generation&&previous->clip.clip==clip.clip&&clip.seconds>=previous->clip.seconds&&now>=previous->published;
   auto length=duration(clip);
   if(!id.actor||!generation||!length||
-     !std::isfinite(clip.seconds)||clip.seconds<0||
-     clip.seconds>*length+1e-6||
-     skin.empty()||skin.size()>rig::maxJoints)return false;
-  for(auto const& m:skin)if(!source::affine(m))return false;
-  frame_.id=id;frame_.generation=generation;frame_.clip=clip;frame_.published=now;frame_.started=started;frame_.count=skin.size();
-  std::copy(skin.begin(),skin.end(),frame_.skin.begin());valid_=true;return true;
+     !std::isfinite(clip.seconds)||clip.seconds<0||clip.seconds>*length+1e-6||
+     skin.empty()||skin.size()>rig::maxJoints){clear();return false;}
+  for(auto const& m:skin)if(!source::affine(m)){clear();return false;}
+  auto next=std::make_shared<Frame>();
+  next->id=id;next->generation=generation;next->clip=clip;next->published=now;next->count=skin.size();
+  next->started=continuation?previous->started:std::optional<Time>{now-std::chrono::duration_cast<Time::duration>(std::chrono::duration<double>(clip.seconds))};
+  std::copy(skin.begin(),skin.end(),next->skin.begin());
+  frame_.store(std::move(next),std::memory_order_release);return true;
  }
  bool read(preview::Identity id,unsigned generation,Time now,Frame& out)const{
-  std::unique_lock lock(mutex_,std::try_to_lock);
-  if(!lock.owns_lock()||!valid_||frame_.id!=id||frame_.generation!=generation||
-     now<frame_.published||now-frame_.published>std::chrono::milliseconds(100))return false;
-  out.id=frame_.id;out.generation=frame_.generation;out.clip=frame_.clip;out.published=frame_.published;out.started=frame_.started;out.count=frame_.count;
-  std::copy_n(frame_.skin.begin(),frame_.count,out.skin.begin());return true;
+  auto frame=frame_.load(std::memory_order_acquire);
+  if(!frame||frame->id!=id||frame->generation!=generation||
+     now<frame->published||now-frame->published>std::chrono::milliseconds(100))return false;
+  out=*frame;return true;
+ }
+ bool stillActive(Frame const& observed)const{
+  auto current=frame_.load(std::memory_order_acquire);
+  return current&&current->id==observed.id&&current->generation==observed.generation&&
+   current->clip.clip==observed.clip.clip&&current->started==observed.started;
  }
 };
 // Visual-only sub-tick time. Never advance more than one game tick beyond
