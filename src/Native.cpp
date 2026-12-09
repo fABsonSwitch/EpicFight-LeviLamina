@@ -539,6 +539,14 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
        }
        static thread_local epic::adapter::Result result;
        static thread_local epic::rig::Sample visualScratch;
+       struct Continuity{
+        epic::preview::Identity id{};unsigned generation{},clip{};
+        std::optional<epic::render::Time> started;
+        std::size_t count{};int hierarchy{-1};epic::hierarchy::Parents order{};
+        std::array<std::string,epic::rig::maxJoints> names{};
+        epic::adapter::Result pose;bool ready{};
+       };
+       static thread_local Continuity continuity;
        // Resample source joints at a bounded sub-tick time; never lerp raw
        // skin matrices (which can introduce non-orthogonal rotations).
        auto visualTime=std::chrono::steady_clock::now();
@@ -555,6 +563,20 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
        else if(!sampled)trace(Trace::renderSample,"source frame stale or sample failed");
        else if(!evaluated)trace(Trace::renderAdapter,"source rotation adapter rejected pose");
        if(evaluated&&enabled.load()&&frame.generation==generation.load()&&renderMailbox.stillActive(frame)){
+        int hierarchy=-1;
+        for(auto const& [key,bones]:dest)if(&bones==match){hierarchy=static_cast<int>(key);break;}
+        auto n=match->size();
+        bool same=continuity.ready&&continuity.id==id&&continuity.generation==frame.generation&&
+         continuity.clip==frame.clip.clip&&continuity.started==frame.started&&continuity.count==n&&
+         continuity.hierarchy==hierarchy;
+        if(same)for(std::size_t i=0;i<n;++i)if(continuity.names[i]!=input[i].name||continuity.order[i]!=targetOrder[i]){same=false;break;}
+        if(same&&weight>0)epic::adapter::maintainContinuity(result,continuity.pose,n,p.radiansPerUnit);
+        if(weight>0){
+         if(!same)for(std::size_t i=0;i<n;++i){continuity.names[i]=input[i].name;continuity.order[i]=targetOrder[i];}
+         continuity.id=id;continuity.generation=frame.generation;continuity.clip=frame.clip.clip;
+         continuity.started=frame.started;continuity.count=n;continuity.hierarchy=hierarchy;
+         continuity.pose=result;continuity.ready=true;
+        }else continuity.ready=false;
         for(std::size_t i=0;i<match->size();++i)if(result.write[i]){
          auto& target=*(*match)[static_cast<std::size_t>(targetOrder[i])].mTransform;
          std::memcpy(reinterpret_cast<std::byte*>(std::addressof(target))+p.slot*3*sizeof(float),result.rotation[i].data(),3*sizeof(float));
@@ -707,7 +729,7 @@ class Mod{
  }
 public:
  static Mod& instance(){static Mod m;return m;}
- bool load(){logger().info("EpicFight experimental sword combat r5: pelvis-safe root and rigid arm/leg retargeting; gameplay unverified");return true;}
+ bool load(){logger().info("EpicFight experimental sword combat r6: continuous rotation representation and pelvis-safe rigid limbs; gameplay unverified");return true;}
  bool enable(){
    if(tickInstalled&&swingInstalled&&attackInstalled&&poseInstalled)return true;
    if(tickInstalled||swingInstalled||attackInstalled||poseInstalled||skeletalInstalled||hostAttackInstalled||hostTickInstalled){logger().warn("Epic Fight: partial hook state; disable before retrying");return false;}

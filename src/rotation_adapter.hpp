@@ -21,6 +21,29 @@ inline std::optional<Vec> angles(Matrix const& m){
  for(unsigned i=0;i<16;++i)if(std::abs(check.m[i]-a[i])>1e-6)return {};
  return out;
 }
+// Rz*Ry*Rx has two equivalent Euler branches. Select the representation
+// nearest the preceding rendered pose, instead of sending 360-degree
+// discontinuities or flipping two axes at the pitch singularity.
+// This changes representation only, never the target rotation matrix.
+inline Vec continuousAngles(Vec canonical,Vec previous){
+ constexpr double pi=std::numbers::pi;
+ auto nearest=[](double value,double ref){return ref+std::remainder(value-ref,2*std::numbers::pi);};
+ auto wrap=[&](Vec a){return Vec{nearest(a.x,previous.x),nearest(a.y,previous.y),nearest(a.z,previous.z)};};
+ auto a=wrap(canonical),b=wrap({canonical.x+pi,pi-canonical.y,canonical.z+pi});
+ auto score=[&](Vec v){auto d=v-previous;return collision::dot(d,d);};
+ auto best=score(a)<=score(b)?a:b;
+ // At the singularity, preserve the prior X twist and compensate Z.
+ // Only accept a candidate which reconstructs the intended rotation.
+ if(std::abs(std::cos(canonical.y))<1e-7){
+  double x=previous.x;
+  double z=canonical.z+(canonical.y>0?x:-x);
+  auto c=wrap({x,canonical.y,z});
+  auto target=euler(canonical),actual=euler(c);bool equivalent=true;
+  for(unsigned i=0;i<16;++i)if(std::abs(target.m[i]-actual.m[i])>1e-6)equivalent=false;
+  if(equivalent&&score(c)<score(best))best=c;
+ }
+ return best;
+}
 struct Entry{std::string name;int parent{-1},source{-1};};
 struct Profile{unsigned slot{};double radiansPerUnit{1};Matrix basis{};std::vector<Entry> bones;bool anchorStockRoot{};};
 // EFRP1 slot (0..2), units (degrees/radians), 9 row-major basis values,
@@ -50,6 +73,19 @@ inline Profile load(std::istream& in,rig::Rig const& rig){
 }
 struct Bone{std::string_view name;int parent;std::array<float,9> current,rest;};
 struct Result{std::array<std::array<float,3>,rig::maxJoints> rotation{};std::array<bool,rig::maxJoints> write{};};
+// Called only within the same actor, clip instance, hierarchy and generation.
+inline void maintainContinuity(Result& next,Result const& previous,std::size_t n,double unit){
+ if(!std::isfinite(unit)||unit<=0||n>rig::maxJoints)return;
+ for(std::size_t i=0;i<n;++i)if(next.write[i]&&previous.write[i]){
+  auto const& a=next.rotation[i];auto const& b=previous.rotation[i];
+  Vec x{a[0]*unit,a[1]*unit,a[2]*unit},y{b[0]*unit,b[1]*unit,b[2]*unit};
+  if(!collision::finite(x)||!collision::finite(y))continue;
+  auto out=continuousAngles(x,y);
+  // Avoid extreme cumulative angles on abnormal imported clips.
+  if(std::abs(out.x)>8*std::numbers::pi||std::abs(out.y)>8*std::numbers::pi||std::abs(out.z)>8*std::numbers::pi)continue;
+  next.rotation[i]={static_cast<float>(out.x/unit),static_cast<float>(out.y/unit),static_cast<float>(out.z/unit)};
+ }
+}
 // Transactional rotation-only output; do not alter other slots or unmapped
 // bones. Profiles are opt-in and must match the entire target hierarchy.
 inline bool evaluate(Profile const& p,std::span<const Bone> bones,std::span<const Matrix> skin,Result& result,double weight=1.){

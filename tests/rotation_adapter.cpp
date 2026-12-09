@@ -38,6 +38,17 @@ int main(){
  assert(!out.write[0]&&out.write[1]);
  assert(std::abs(out.rotation[1][0]-.4/anchored.radiansPerUnit)<1e-4);
  assert(std::abs(out.rotation[1][1])<1e-4);
+ // The same physical orientation must survive branch selection across
+ // +/-180 and across the +/-90 degree pitch singularity.
+ auto rad=[](double d){return d*std::numbers::pi/180.;};
+ auto near=adapter::continuousAngles({0,0,rad(-179)},{0,0,rad(179)});
+ assert(std::abs(near.z-rad(181))<1e-8);
+ auto target2=adapter::euler({.2,rad(91),.3});
+ auto canonical=adapter::angles(target2);assert(canonical);
+ auto selected=adapter::continuousAngles(*canonical,{.2,rad(89),.3});
+ assert(std::abs(selected.y-rad(91))<1e-7);
+ auto check2=adapter::euler(selected);
+ for(unsigned i=0;i<16;++i)assert(std::abs(check2.m[i]-target2.m[i])<1e-7);
  for(double y:{-std::numbers::pi/2,0.,std::numbers::pi/2}){
   auto a=adapter::angles(adapter::euler({.3,y,.5}));assert(a);
  }
