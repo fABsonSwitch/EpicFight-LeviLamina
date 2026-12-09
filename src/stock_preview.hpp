@@ -300,7 +300,7 @@ public:
   for(std::size_t i=0;i<target.size();++i){
    auto const& b=target[static_cast<std::size_t>(order_[i])];
    for(float v:b.current)if(!std::isfinite(v))return nullptr;
-   if(profile_->bones[i].source>=0)for(unsigned j=6;j<9;++j)if(std::abs(b.current[j]-1)>.001f)return nullptr;
+   if(profile_->bones[i].source>=0||profile_->bones[i].name=="root")for(unsigned j=6;j<9;++j)if(std::abs(b.current[j]-1)>.001f)return nullptr;
   }
   order=order_;return &*profile_;
  }
