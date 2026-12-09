@@ -67,7 +67,13 @@ int main(){
  assert(mail.stillActive(frame));
  // Starting the next attack during recovery preserves the outgoing
  // source pose, but explicitly resets the new attack's time anchor.
- auto t100=t60+std::chrono::milliseconds(40);
+ // The preceding publication was at t60+60ms. A transition at
+ // t60+40ms is stale, not a valid new attack. Test both cases explicitly.
+ auto stale=t60+std::chrono::milliseconds(40);
+ assert(mail.publish(id,1,{1,0},skin,stale,true)==false);
+ assert(mail.read(id,1,t60+std::chrono::milliseconds(60),frame));
+ assert(frame.clip.clip==0&&!frame.outgoing);
+ auto t100=t60+std::chrono::milliseconds(100);
  assert(mail.publish(id,1,{1,0},skin,t100,true));
  assert(mail.read(id,1,t100,frame)&&frame.outgoing);
  assert(frame.outgoing->clip.clip==0&&std::abs(frame.outgoing->clip.seconds-.04f)<1e-6);

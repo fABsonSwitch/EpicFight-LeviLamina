@@ -545,7 +545,7 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
         std::optional<epic::render::Time> started;
         std::size_t count{};int hierarchy{-1};epic::hierarchy::Parents order{};
         std::array<std::string,epic::rig::maxJoints> names{};
-        epic::adapter::Result pose;bool ready{};
+        epic::adapter::Result pose,entrance;bool ready{},hasEntrance{};
        };
        static thread_local Continuity continuity;
        // Resample source joints at a bounded sub-tick time; never lerp raw
@@ -564,7 +564,21 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
        static thread_local epic::adapter::Result outgoingPose;
        static thread_local epic::rig::Sample outgoingScratch;
        bool transitioning=false;
+       int hierarchy=-1;
+       for(auto const& [key,bones]:dest)if(&bones==match){hierarchy=static_cast<int>(key);break;}
+       auto n=match->size();
+       bool sameRig=continuity.ready&&continuity.id==id&&continuity.generation==frame.generation&&
+          continuity.count==n&&continuity.hierarchy==hierarchy;
+       if(sameRig)for(std::size_t i=0;i<n;++i)if(continuity.names[i]!=input[i].name||continuity.order[i]!=targetOrder[i]){sameRig=false;break;}
+       bool sameAttack=sameRig&&continuity.clip==frame.clip.clip&&continuity.started==frame.started;
+       bool preceding=sameRig&&frame.outgoing&&continuity.clip==frame.outgoing->clip.clip&&continuity.started==frame.outgoing->started;
        if(sampled&&time&&duration&&frame.outgoing&&*time<std::min(.075,*duration*.25)){
+        // Freeze the actual last displayed pose once, not the outgoing
+        // clip reblended with a changing vanilla base on every callback.
+        // Keep this entrance even as continuity.pose changes to the new clip.
+        if(sameAttack&&continuity.hasEntrance){outgoingPose=continuity.entrance;transitioning=true;}
+        else if(preceding){outgoingPose=continuity.pose;transitioning=true;}
+        else {
         auto const& old=frame.outgoing->clip;
         auto oldDuration=epic::render::duration(old);
         double oldWeight=oldDuration?epic::render::blendWeight(old.seconds,*oldDuration):0.;
@@ -572,27 +586,22 @@ LL_TYPE_INSTANCE_HOOK(ControllerPose,ll::memory::HookPriority::Normal,ActorAnima
            epic::rig::evaluate(swordPoses->rig,swordPoses->catalog.entries()[old.clip].pose,old.seconds,outgoingScratch)&&
            (calibration||!swordPoses->rigidArms||epic::stockpreview::projectRigidArms(*swordPoses->rigidArms,swordPoses->rig,outgoingScratch)))
          transitioning=epic::adapter::evaluate(p,{input.data(),match->size()},{outgoingScratch.skin.data(),frame.count},outgoingPose,oldWeight);
+        }
        }
        bool evaluated=sampled&&epic::adapter::evaluate(p,{input.data(),match->size()},{visualScratch.skin.data(),frame.count},result,weight,transitioning?&outgoingPose:nullptr);
        if(!matchedRest)trace(Trace::renderMap,"target rest validation failed");
        else if(!sampled)trace(Trace::renderSample,"source frame stale or sample failed");
        else if(!evaluated)trace(Trace::renderAdapter,"source rotation adapter rejected pose");
        if(evaluated&&enabled.load()&&frame.generation==generation.load()&&renderMailbox.stillActive(frame)){
-        int hierarchy=-1;
-        for(auto const& [key,bones]:dest)if(&bones==match){hierarchy=static_cast<int>(key);break;}
-        auto n=match->size();
-        bool same=continuity.ready&&continuity.id==id&&continuity.generation==frame.generation&&
-         ((continuity.clip==frame.clip.clip&&continuity.started==frame.started)||
-          (transitioning&&frame.outgoing&&continuity.clip==frame.outgoing->clip.clip&&continuity.started==frame.outgoing->started))&&continuity.count==n&&
-         continuity.hierarchy==hierarchy;
-        if(same)for(std::size_t i=0;i<n;++i)if(continuity.names[i]!=input[i].name||continuity.order[i]!=targetOrder[i]){same=false;break;}
+        bool same=sameAttack||(transitioning&&preceding);
         if(same&&(weight>0||transitioning))epic::adapter::maintainContinuity(result,continuity.pose,n,p.radiansPerUnit);
         if(weight>0||transitioning){
          if(!same)for(std::size_t i=0;i<n;++i){continuity.names[i]=input[i].name;continuity.order[i]=targetOrder[i];}
          continuity.id=id;continuity.generation=frame.generation;continuity.clip=frame.clip.clip;
          continuity.started=frame.started;continuity.count=n;continuity.hierarchy=hierarchy;
          continuity.pose=result;continuity.ready=true;
-        }else continuity.ready=false;
+         continuity.hasEntrance=transitioning;if(transitioning)continuity.entrance=outgoingPose;
+        }else {continuity.ready=false;continuity.hasEntrance=false;}
         for(std::size_t i=0;i<match->size();++i)if(result.write[i]){
          auto& target=*(*match)[static_cast<std::size_t>(targetOrder[i])].mTransform;
          std::memcpy(reinterpret_cast<std::byte*>(std::addressof(target))+p.slot*3*sizeof(float),result.rotation[i].data(),3*sizeof(float));
@@ -756,7 +765,7 @@ class Mod{
  }
 public:
  static Mod& instance(){static Mod m;return m;}
- bool load(){logger().info("EpicFight experimental sword combat r8: direct combo crossfades and grounded rigid-limb support; gameplay unverified");return true;}
+ bool load(){logger().info("EpicFight experimental sword combat r9: stable combo entrance and timestamp ordering; gameplay unverified");return true;}
  bool enable(){
    if(tickInstalled&&swingInstalled&&attackInstalled&&poseInstalled)return true;
    if(tickInstalled||swingInstalled||attackInstalled||poseInstalled||skeletalInstalled||hostAttackInstalled||hostTickInstalled){logger().warn("Epic Fight: partial hook state; disable before retrying");return false;}

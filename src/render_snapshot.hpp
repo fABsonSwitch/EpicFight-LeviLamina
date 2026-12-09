@@ -38,6 +38,9 @@ public:
  bool publish(preview::Identity id,unsigned generation,preview::Frame clip,
               std::span<const pose::Matrix> skin,Time now,bool begin=false){
   auto previous=frame_.load(std::memory_order_acquire);
+  // Do not replace a newer published pose with an out-of-order timestamp
+  // within the same actor/lifecycle. This includes begin/transition frames.
+  if(previous&&previous->id==id&&previous->generation==generation&&now<previous->published)return false;
   bool continuation=!begin&&previous&&previous->id==id&&previous->generation==generation&&previous->clip.clip==clip.clip&&clip.seconds>=previous->clip.seconds&&now>=previous->published;
   auto length=duration(clip);
   if(!id.actor||!generation||!length||
@@ -53,8 +56,8 @@ public:
    // No stale clip or unrelated actor is ever carried into a transition.
    if(auto t=renderTime(*previous,now)){
     auto old=previous->clip;old.seconds=*t;
-    auto length=duration(old);
-    if(length&&*t<*length)next->outgoing=Frame::Outgoing{old,previous->started};
+    auto oldLength=duration(old);
+    if(oldLength&&*t<*oldLength)next->outgoing=Frame::Outgoing{old,previous->started};
    }
   }
   std::copy(skin.begin(),skin.end(),next->skin.begin());
