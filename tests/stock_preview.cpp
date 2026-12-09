@@ -140,6 +140,14 @@ int main(){
  auto first=cache.get(extended,r,1,cachedOrder);assert(first);
  extended[17].current[3]+=2;
  assert(cache.get(extended,r,1,cachedOrder)==first);
+ // Root is not written, but it anchors mapped children: cached and cold
+ // lookups must both reject non-unit root scale.
+ auto rootIndex=index("root");assert(rootIndex>=0);
+ extended[rootIndex].current[6]=.5f;
+ assert(!stockpreview::makeCompatible(extended,r));
+ assert(!cache.get(extended,r,1,cachedOrder));
+ extended[rootIndex].current[6]=1;
+ assert(cache.get(extended,r,1,cachedOrder)==first);
  extended[right].current[6]=0;
  assert(!cache.get(extended,r,1,cachedOrder));
  extended[right].current[6]=1;
